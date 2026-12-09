@@ -4,9 +4,43 @@
 #include "Common/SignalHandler.h"
 
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <netinet/in.h>
+#include <cstring>
 #include <utility>
 
+
+namespace
+{
+    bool resolve_ipv4(const std::string& host, uint32_t& address)
+    {
+        in_addr parsed{};
+        if (::inet_pton(AF_INET, host.c_str(), &parsed) == 1)
+        {
+            address = ntohl(parsed.s_addr);
+            return true;
+        }
+
+        addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        addrinfo* result = nullptr;
+        if (::getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0)
+            return false;
+
+        bool found = false;
+        for (addrinfo* it = result; it != nullptr; it = it->ai_next)
+        {
+            if (it->ai_family != AF_INET || it->ai_addr == nullptr) continue;
+            const auto* addr = reinterpret_cast<const sockaddr_in*>(it->ai_addr);
+            address = ntohl(addr->sin_addr.s_addr);
+            found = true;
+            break;
+        }
+        ::freeaddrinfo(result);
+        return found;
+    }
+}
 
 Server::Server()
     : iopool_(Config::instance().io_threads),
@@ -32,16 +66,14 @@ bool Server::start()
 
     uint16_t port = Config::instance().port;
 
-    // --bind-host 生效：默认 0.0.0.0；填 127.0.0.1 就只监听本机
+    // A malformed bind host must fail closed. Never silently widen to 0.0.0.0.
     uint32_t bind_addr = INADDR_ANY;
     const std::string host = Config::instance().bind_host;
-    if (!host.empty())
+    if (!host.empty() && !resolve_ipv4(host, bind_addr))
     {
-        in_addr parsed{};
-        if (::inet_pton(AF_INET, host.c_str(), &parsed) == 1)
-            bind_addr = ntohl(parsed.s_addr);
-        else
-            LOG_INFO("bind-host 无法解析，回退到 0.0.0.0: " + host);
+        LOG_ERROR("bind-host 无法解析，拒绝启动: " + host);
+        listen_socket_.close();
+        return false;
     }
     if (!listen_socket_.m_bind(port, bind_addr)) { LOG_INFO("绑定失败"); return false; }
     if (!listen_socket_.m_listen())   { LOG_INFO("监听失败"); return false; }
