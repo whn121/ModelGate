@@ -90,7 +90,6 @@ bool Server::start()
     
     // 转发业务处理器给 IoThreadPool
     if (businessHandler_) iopool_.setBusinessHandler(businessHandler_);
-    if (closeCallback_)   iopool_.setCloseCallback(closeCallback_);
 
     // 注册信号处理：收到SIGINT/SIGTERM时停止主循环
     SignalHandler::init(mainloop_.wakeupFd());
@@ -137,12 +136,6 @@ void Server::stop()
     // taskRunning_ 全部为 false，在主线程直接认领 pending 关闭。
     mainloop_.drainClosingConnections();
 
-    // 5. 排空 RuntimeEngine，期间 IO 线程仍可处理完成回调和响应
-    if (beforeIoShutdownCallback_)
-    {
-        beforeIoShutdownCallback_();
-    }
-
     // 6. 在io循环运行时, 让现有连接进入关闭流程
     LOG_INFO("Server stopping: closing all connections");
     iopool_.closeAllConnections();
@@ -170,19 +163,4 @@ void Server::setcreator (std::function<std::shared_ptr<Connection> (int afd, Eve
 void Server::setBusinessHandler(IoThreadPool::BusinessHandler handler)
 {
     businessHandler_ = std::move(handler);
-}
-
-void Server::setCloseCallback(std::function<void(int)> cb)
-{
-    closeCallback_ = std::move(cb);
-}
-
-void Server::setBeforeIoShutdownCallback(std::function<void()> cb)
-{
-    beforeIoShutdownCallback_ = std::move(cb);
-}
-
-TaskQueue::PushResult Server::submitWork(Task&& task)
-{
-    return workpool_.submit(std::move(task));
 }

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Net/Buffer.h"
-#include "Common/TokenBucket.h"
 #include <unistd.h>
 #include <sys/socket.h>
 #include "Reactor/Channel.h"
@@ -24,9 +23,7 @@ class Connection : public std::enable_shared_from_this<Connection>
 {
 public:
     Connection(int afd, std::unique_ptr<Channel> channel, EventLoop* loop,
-               std::unique_ptr<Protocol> protocol,
-               double rate_capacity = RATE_CAPACITY,
-               double rate_refill_per_sec = RATE_REFILL_PER_S);
+               std::unique_ptr<Protocol> protocol);
     ~Connection();
     Connection(const Connection&) = delete;
     Connection& operator=(const Connection&) = delete;
@@ -39,11 +36,6 @@ public:
     // 设计意图：把序列化留在业务线程，IO 线程只做字节搬运与 flush，
     // 避免大响应包在 IO 线程上做 encode 阻塞 epoll。
     void sendRaw(std::string data);
-
-    // 每连接准入限流：从令牌桶里取一个令牌。
-    // 返回 false 表示本连接当前速率超限，调用方应回 RATE_LIMITED 而不是提交任务。
-    // 内部有锁，任意线程可调（实际调用方是业务线程）。
-    bool allowRequest();
 
     Channel* getChannel();                                // 返回内部的 Channel 指针
     void setcloseCallback(std::function<void(int)> close);// 设置连接关闭回调
@@ -63,15 +55,6 @@ public:
     using BusinessHandler = std::function<void(std::shared_ptr<Connection>, const std::any&)>;
 
     void setBusinessHandler(BusinessHandler h) { businessHandler_ = std::move(h); }
-
-    // 客户端断开时调用，用于通知上层取消该连接关联的待调度任务。
-    // 保证只调用一次。参数是**逻辑 clientId**（单调递增），不是 fd。
-    void setCancelHook(std::function<void(std::uint64_t)> hook) { cancelHook_ = std::move(hook); }
-
-    // 逻辑客户端标识：进程内单调递增，永不复用。
-    // 为什么不用 fd：fd 是内核资源、会被复用——连接 A 关了 fd 可能分给 B，
-    // 此时"取消 A 的任务"就可能误伤 B。身份不该依赖内核资源的生命周期。
-    std::uint64_t clientId() const { return clientId_; }
 
     // 活跃检测,超时踢人 减少一个额外线程的开销
     void updateActiveTime() { last_active_ = std::chrono::steady_clock::now(); }
@@ -107,7 +90,6 @@ public:
     
 private:
     int afd_;                                  // socket 文件描述符, finishClose 后置 -1
-    const std::uint64_t clientId_;             // 逻辑身份（单调递增），与 fd 生命周期无关
     EventLoop* loop_;                          // 所属的事件循环（该连接所有事件在此 loop 中处理）
     Buffer inBuffer_;                          // 输入缓冲区
     Buffer outBuffer_;                         // 输出缓冲区
@@ -141,8 +123,6 @@ private:
     // 解析缓冲里所有完整帧并投递业务任务。
     // 返回 false 表示连接已进入关闭流程（协议错误），调用方应停止继续读。
     bool drainFrames();
-
-    void notifyCancelOnce();  // 所有关闭路径统一触发一次 cancelHook_
 
     void handleTaskSubmitFailure(TaskQueue::PushResult result, bool preserveRunningTask = false); // 处理工作线程池拒绝任务：停止调度、取消等待任务并请求关闭
 
@@ -197,20 +177,4 @@ private:
     // 根据发送队列水位, 决定暂停还是恢复读事件
     void updateReadInterestForBackpressure();
 
-    // ── 每连接准入限流 ──
-    // 容量 200 个令牌（允许的突发量），每秒补充 100 个（稳态 QPS 上限）。
-    // 参数放在这里是为了让"限流多少"和"连接实现"在一起，方便改。
-    static constexpr double RATE_CAPACITY     = 200.0;
-    static constexpr double RATE_REFILL_PER_S = 100.0;
-
-    TokenBucket rateLimiter_;
-
-    // <= 0 表示关闭限流（压测测容量时用）
-    double rate_capacity_ = RATE_CAPACITY;
-
-    // 取消回调。close() 里调用一次，通知上层（RuntimeEngine）清理。
-    std::function<void(std::uint64_t)> cancelHook_;
-
-    // 保证 cancelHook_ 只调一次。
-    std::atomic<bool> cancelHookCalled_{false};
 };

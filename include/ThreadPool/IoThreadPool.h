@@ -21,7 +21,6 @@ public:
     ~IoThreadPool();
     void submit(int afd);                              // 分发新连接
     void setCallBack(std::function<TaskQueue::PushResult(Task&&)> cb);   // 设置工作线程池回调
-    std::function<TaskQueue::PushResult(Task&&)> getCallback();           // 获取回调
     void stop();
 
     // 在所有 I/O 循环中发起现有连接的关闭流程，并等待关闭请求执行。
@@ -38,7 +37,6 @@ public:
     using BusinessHandler = std::function<void(std::shared_ptr<Connection>, const std::any&)>;
 
     void setBusinessHandler(BusinessHandler handler);
-    void setCloseCallback(std::function<void(int)> cb);
 
 private:
     void worker(int idx);                              // 线程工作函数
@@ -57,6 +55,5 @@ private:
 
     // 接着解耦io也不知道
     BusinessHandler businessHandler_;
-    std::function<void(int)> closeCallback_;
 
 };

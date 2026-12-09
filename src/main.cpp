@@ -63,8 +63,7 @@ int main(int argc, char* argv[])
         {
             return std::make_shared<Connection>(
                 fd, std::make_unique<Channel>(fd), loop,
-                std::make_unique<HttpProtocol>(),
-                0.0, 0.0);
+                std::make_unique<HttpProtocol>());
         });
         server.setBusinessHandler([&service](std::shared_ptr<Connection> conn, const std::any& message)
         {

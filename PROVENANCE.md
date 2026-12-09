@@ -13,10 +13,10 @@ ModelGate 新增/重写：
 - Prometheus 文本指标；
 - 面向模型网关的配置和测试。
 
-旧 ScopeGate 的 Agent 工具治理、审批、任务 lease/reaper、审计链、MySQL 任务状态机等业务代码已经移除，不参与 ModelGate 的运行时。
+旧 Agent 项目的工具治理、审批、任务 lease/reaper、审计链、MySQL 任务状态机等业务代码已经移除，不参与 ModelGate 的运行时。
 
 边界：
 
 - EchoNet 是作者自己的代码，不是第三方依赖；
 - ModelGate 不是 Agent 平台，也不是推理引擎；
-- 当前测试上游是 test double，真实模型服务尚未验收。
+- 真实模型验收使用本机 llama.cpp + Qwen2.5-0.5B，详见 `docs/REAL_MODEL_ACCEPTANCE.md`。

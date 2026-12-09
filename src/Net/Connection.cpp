@@ -8,31 +8,12 @@
 #include <atomic>
 
 
-// 逻辑客户端标识：进程内单调递增，永不复用。
-// 不能用 fd 当身份——fd 是内核资源，连接关闭后会被复用给新连接，
-// 那时"取消旧连接的任务"就可能误伤新连接。
-static std::atomic<std::uint64_t> g_next_client_id{1};
-
 // 构造函数：转移 Channel 和 Protocol 的所有权，保存 EventLoop 指针
-Connection::Connection(int afd, std::unique_ptr<Channel> channel, EventLoop* loop, std::unique_ptr<Protocol> protocol,
-                       double rate_capacity, double rate_refill_per_sec)
-    : afd_(afd), clientId_(g_next_client_id.fetch_add(1, std::memory_order_relaxed)), loop_(loop), channel_(std::move(channel)), protocol_(std::move(protocol)),
-      rateLimiter_(rate_capacity, rate_refill_per_sec), rate_capacity_(rate_capacity)
+Connection::Connection(int afd, std::unique_ptr<Channel> channel, EventLoop* loop,
+                       std::unique_ptr<Protocol> protocol)
+    : afd_(afd), loop_(loop), channel_(std::move(channel)), protocol_(std::move(protocol))
 {
     Metrics::connection_constructed.fetch_add(1, std::memory_order_relaxed);
-}
-
-// 每连接准入限流：业务线程在 submit 之前调用一次
-bool Connection::allowRequest()
-{
-    if (rate_capacity_ <= 0.0)
-    {
-        return true;   // 限流关闭（压测测容量）
-    }
-
-    const double now = std::chrono::duration<double>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    return rateLimiter_.tryAcquire(now);
 }
 
 Connection::~Connection()
@@ -278,9 +259,8 @@ void Connection::write()
 // 真正的入队/flush 仍然投递到 IO 线程。
 void Connection::sendResponse(const std::any& response)
 {
-    // 关闭期间静默丢掉响应是预期行为。异步任务(RuntimeEngine)的完成回调
-    // 可能在连接关了之后才到, 这时候丢掉比强发安全
-    // 见 docs/shutdown-semantics.md
+    // Dropping a response while closing is intentional: an async completion
+    // may arrive after the peer has gone away.
     if (!isConnected()) return;
 
     std::string data;
@@ -459,10 +439,6 @@ void Connection::handleClose()
 
     LOG_INFO("handleClose: fd=" + std::to_string(afd_));
 
-    // 状态已经是 Closing，completion 回调里 sendResponse 会因 isConnected() 返回 false
-    // 而静默丢弃。此时触发 cancelHook 是安全的——不会误发 CLIENT_DISCONNECTED 响应。
-    notifyCancelOnce();
-
     // 优雅关闭写端：告诉对端我们不再发数据
     // 注意：shutdown 不关闭 fd，真正的 close 在 finishClose()
     if (afd_ != -1)
@@ -518,20 +494,6 @@ void Connection::handleClose()
     if (closeCallBack_)
     {
         closeCallBack_(afd_);
-    }
-}
-
-void Connection::notifyCancelOnce()
-{
-    // 所有关闭路径（close / read 错误 / write 错误 / 协议错误 / forceCloseOnLoopStop）
-    // 最终都走 handleClose 或 forceCloseOnLoopStop，都调用本函数。
-    // 用不可变的 clientId_（逻辑身份），不用 afd_——afd_ 可能已被置 -1，
-    // 而且 fd 会被内核复用，不能当身份。
-    // CAS 保证 cancelHook_ 恰好一次。
-    bool expected = false;
-    if (cancelHook_ && cancelHookCalled_.compare_exchange_strong(expected, true))
-    {
-        cancelHook_(clientId_);
     }
 }
 
@@ -635,10 +597,6 @@ void Connection::forceCloseOnLoopStop()
     // 强制进入Closing 若已经是closing/Closed, CAS失败, 继续走认领
     State expected = State::Connected;
     state_.compare_exchange_strong (expected, State::Closing);
-
-    // loop 停止时强制关闭。这条路径不经过 handleClose，需要单独触发 cancelHook。
-    // 如果之前已经通过 close() 或错误路径进入过 handleClose，cancelHookCalled_ CAS 会拦住。
-    notifyCancelOnce();
 
     // 标记待最终关闭：即使之前从未调用过 close()，也要让 finalizeCloseIfPending 认领
     {

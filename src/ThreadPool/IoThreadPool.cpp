@@ -59,14 +59,11 @@ void IoThreadPool::submit(int afd)
             conn->setcloseCallback([this, loop](int fd)
             {
                 active_connections_.fetch_sub(1, std::memory_order_relaxed);
-                if (closeCallback_) closeCallback_(fd);
                 loop->removeConnection(fd);
             });
             conn->setCallBack(workCallback);
 
-            // 注入业务处理器
-            // 说明：Worker 线程执行 task.run_() 时，会调用这个 handler
-            // handler 负责把 any 里的 MyMessage 取出来，交给上层业务
+            // Inject the protocol-agnostic business handler.
             conn->setBusinessHandler (businessHandler_);
 
             loop->updateChannel(conn->getChannel(), EPOLLIN);
@@ -174,12 +171,6 @@ void IoThreadPool::setCallBack(std::function<TaskQueue::PushResult(Task&&)> cb)
     workCallback_ = std::move(cb);
 }
 
-std::function<TaskQueue::PushResult(Task&&)> IoThreadPool::getCallback()
-{
-    return workCallback_;
-}
-
-
 void IoThreadPool::setbuildconn (std::function<std::shared_ptr<Connection> (int afd, EventLoop* loop)> bconn)
 {
     buildconn_ = bconn;
@@ -188,9 +179,4 @@ void IoThreadPool::setbuildconn (std::function<std::shared_ptr<Connection> (int 
 void IoThreadPool::setBusinessHandler(BusinessHandler handler)
 {
     businessHandler_ = std::move(handler);
-}
-
-void IoThreadPool::setCloseCallback(std::function<void(int)> cb)
-{
-    closeCallback_ = std::move(cb);
 }

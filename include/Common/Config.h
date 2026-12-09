@@ -14,5 +14,4 @@ struct Config
     int max_connections = 4096;
 
     static Config& instance();
-    void parseArgs(int argc, char* argv[]);
 };
