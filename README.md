@@ -51,8 +51,7 @@ Client
 - Agent 规划/工具执行/审批；
 - 模型训练、GPU 调度、vLLM 内核；
 - 分布式限流/多实例共享配额；
-- 生产级认证体系；
-- 真实模型环境验收。
+- 生产级认证体系。
 
 ## 快速开始
 
@@ -99,6 +98,12 @@ curl -N http://127.0.0.1:18090/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"local-model-a","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 ```
+
+## 真实模型验收
+
+2026-12-09 已用本地 llama.cpp + `qwen2.5-0.5b-instruct-q4_k_m.gguf` 完成真实非流式、SSE、单上游进程故障/恢复和客户端断开测试。详细记录见 [docs/REAL_MODEL_ACCEPTANCE.md](docs/REAL_MODEL_ACCEPTANCE.md)。
+
+这是 0.5B CPU 模型的本机验收，不是生产 QPS 或 TTFT 数据。
 
 ## 一条命令演示
 
@@ -198,4 +203,4 @@ P50=2.8ms, P95=4.3ms, P99=6.9ms
 - 监听地址只做 IPv4/主机名解析，不包含 TLS/认证层；
 - 健康检查固定为 `GET /v1/models`，未做可配置探测路径；
 - 5xx/429 只做请求内切换，不是熔断半开状态机；
-- 真实模型服务仍未接入验收。
+- 真实模型验收使用 0.5B CPU 模型，未做生产容量、真实 429/5xx 注入和长稳测试。
