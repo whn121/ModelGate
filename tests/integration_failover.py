@@ -122,6 +122,21 @@ def main():
         finally:
             stop(gate, bad, good)
 
+        # Additional retryable 5xx statuses.
+        for status_code in (502, 503, 504):
+            bad_port, good_port, gate_port = free_port(), free_port(), free_port()
+            bad = good = gate = None
+            try:
+                bad = start_echo(bad_port, "--status", str(status_code))
+                good = start_echo(good_port)
+                gate = start_gate(gate_port, [upstream(f"bad-{status_code}", bad_port),
+                                              upstream(f"good-{status_code}", good_port)], tmp)
+                status, selected, _ = post(gate_port, body)
+                assert status == 200 and selected == f"good-{status_code}", (status, selected)
+                print(f"http_{status_code}_failover: PASS ->", selected)
+            finally:
+                stop(gate, bad, good)
+
         # Case 2: all upstreams return 429; must return the upstream 429, not fake success.
         a_port, b_port, gate_port = free_port(), free_port(), free_port()
         a = b = gate = None

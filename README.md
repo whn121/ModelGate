@@ -36,6 +36,8 @@ Client
 - `POST /v1/chat/completions` + `stream=true` SSE
 - 多模型路由
 - 同模型多实例轮询
+- bind-host 支持 IPv4 和主机名解析，解析失败拒绝启动，不回退 0.0.0.0
+- 命令行覆盖后重新执行最终配置校验
 - 上游健康检查
 - 不健康实例摘除与恢复
 - 上游连接错误/超时映射
@@ -158,7 +160,9 @@ ctest --test-dir build --output-on-failure
 - `integration_stream`：正常 SSE、客户端断开、非 2xx、上游中途失败、长流；
 - `integration_quota`：TPM 429、并发 429、流结束释放配额；
 - `config`：重复上游名、非法 URL、线程数、负配额、健康间隔；
-- `integration_failover`：非流式/流式 5xx 切换、全部 429 保留上游错误。
+- `integration_failover`：非流式/流式 5xx 切换、502/503/504、全部 429 保留上游错误；
+- `integration_bind`：localhost 绑定和非法 host 启动失败；
+- `integration_cli`：CLI 覆盖后的非法端口/线程数被拒绝。
 
 集成测试会启动本地 `scripts/echo_upstream.py`，它是 test double，不是真实模型。
 
@@ -191,5 +195,7 @@ P50=2.8ms, P95=4.3ms, P99=6.9ms
 - SSE 使用 `Connection: close` + chunked，不是 HTTP/2 多路复用；
 - HTTP 请求解析只支持 `Content-Length`，不支持 chunked 请求体；
 - HTTP/1.1 要求 Host，拒绝重复 Content-Length/Host 和非法头字段名；
+- 监听地址只做 IPv4/主机名解析，不包含 TLS/认证层；
 - 健康检查固定为 `GET /v1/models`，未做可配置探测路径；
-- 5xx/429 只做请求内切换，不是熔断半开状态机。
+- 5xx/429 只做请求内切换，不是熔断半开状态机；
+- 真实模型服务仍未接入验收。

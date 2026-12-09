@@ -64,10 +64,15 @@ add_test(NAME config COMMAND test_config)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
-    add_test(NAME integration_stream
-        COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/integration_stream.py)
-    add_test(NAME integration_quota
-        COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/integration_quota.py)
-    add_test(NAME integration_failover
-        COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/integration_failover.py)
+    function(add_modelgate_integration name script)
+        add_test(NAME ${name}
+            COMMAND ${CMAKE_COMMAND} -E env
+                MODELGATE_BIN=$<TARGET_FILE:modelgate>
+                ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/${script})
+    endfunction()
+    add_modelgate_integration(integration_stream integration_stream.py)
+    add_modelgate_integration(integration_quota integration_quota.py)
+    add_modelgate_integration(integration_failover integration_failover.py)
+    add_modelgate_integration(integration_bind integration_bind.py)
+    add_modelgate_integration(integration_cli integration_cli.py)
 endif()
