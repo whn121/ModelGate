@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <sstream>
 
 namespace
@@ -20,6 +19,34 @@ namespace
     {
         for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return s;
+    }
+
+    bool is_token_char(unsigned char c)
+    {
+        if (std::isalnum(c)) return true;
+        const std::string allowed = "!#$%&'*+-.^_`|~";
+        return allowed.find(static_cast<char>(c)) != std::string::npos;
+    }
+
+    bool valid_token(const std::string& s)
+    {
+        return !s.empty() && std::all_of(s.begin(), s.end(),
+            [](unsigned char c) { return is_token_char(c); });
+    }
+
+    bool parse_decimal(std::size_t& out, const std::string& value)
+    {
+        if (value.empty()) return false;
+        std::size_t result = 0;
+        for (unsigned char c : value)
+        {
+            if (c < '0' || c > '9') return false;
+            const std::size_t digit = static_cast<std::size_t>(c - '0');
+            if (result > (1024 * 1024 - digit) / 10) return false;
+            result = result * 10 + digit;
+        }
+        out = result;
+        return true;
     }
 }
 
@@ -46,7 +73,10 @@ ParseResult HttpProtocol::parse(Buffer& buffer)
     std::istringstream line(request_line);
     HttpRequest req;
     if (!(line >> req.method >> req.path >> req.version)) return ParseResult::ERROR;
-    if (req.method.empty() || req.path.empty() || req.path.front() != '/') return ParseResult::ERROR;
+    std::string extra;
+    if (line >> extra) return ParseResult::ERROR;
+    if (!valid_token(req.method) || req.path.empty() || req.path.front() != '/')
+        return ParseResult::ERROR;
     if (req.version != "HTTP/1.0" && req.version != "HTTP/1.1") return ParseResult::ERROR;
 
     std::string header_line;
@@ -56,24 +86,28 @@ ParseResult HttpProtocol::parse(Buffer& buffer)
         if (header_line.empty()) continue;
         const auto colon = header_line.find(':');
         if (colon == std::string::npos) return ParseResult::ERROR;
-        std::string name = lower(trim(header_line.substr(0, colon)));
+        const std::string raw_name = trim(header_line.substr(0, colon));
+        if (!valid_token(raw_name)) return ParseResult::ERROR;
+        std::string name = lower(raw_name);
         std::string value = trim(header_line.substr(colon + 1));
-        if (name.empty()) return ParseResult::ERROR;
+        if (name == "content-length" || name == "host")
+        {
+            if (req.headers.count(name)) return ParseResult::ERROR;
+        }
         req.headers[name] = value;
     }
 
     if (req.headers.count("transfer-encoding"))
-        return ParseResult::ERROR;  // phase 2: only Content-Length
+        return ParseResult::ERROR;  // only Content-Length
+
+    if (req.version == "HTTP/1.1" && !req.headers.count("host"))
+        return ParseResult::ERROR;
 
     std::size_t content_length = 0;
     auto it = req.headers.find("content-length");
     if (it != req.headers.end())
     {
-        if (it->second.empty()) return ParseResult::ERROR;
-        char* end = nullptr;
-        const unsigned long long parsed = std::strtoull(it->second.c_str(), &end, 10);
-        if (!end || *end != '\0' || parsed > 1024 * 1024) return ParseResult::ERROR;
-        content_length = static_cast<std::size_t>(parsed);
+        if (!parse_decimal(content_length, it->second)) return ParseResult::ERROR;
     }
     if (available < head_end + 4 + content_length) return ParseResult::NEED_MORE;
     if (content_length > 0)
