@@ -1,0 +1,30 @@
+# build
+build/
+build-*/
+cmake-build-*/
+
+# binaries
+/modelgate
+*.o
+*.obj
+*.d
+*.a
+*.so
+*.out
+
+# local config/secrets
+.env
+.env.*
+*.pem
+*.key
+
+# runtime
+*.log
+data/
+
+# tooling
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+.DS_Store

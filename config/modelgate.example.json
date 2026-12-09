@@ -1,0 +1,35 @@
+{
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "io_threads": 2,
+    "work_threads": 4,
+    "health_interval_ms": 1000,
+    "rpm_limit": 120,
+    "tpm_limit": 200000,
+    "max_concurrency": 8
+  },
+  "upstreams": [
+    {
+      "name": "local-a-1",
+      "model": "local-model-a",
+      "base_url": "http://127.0.0.1:18081/v1",
+      "timeout_ms": 5000,
+      "enabled": true
+    },
+    {
+      "name": "local-a-2",
+      "model": "local-model-a",
+      "base_url": "http://127.0.0.1:18082/v1",
+      "timeout_ms": 5000,
+      "enabled": true
+    },
+    {
+      "name": "local-b-1",
+      "model": "local-model-b",
+      "base_url": "http://127.0.0.1:18083/v1",
+      "timeout_ms": 5000,
+      "enabled": true
+    }
+  ]
+}
