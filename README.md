@@ -39,6 +39,7 @@ Client
 - 上游健康检查
 - 不健康实例摘除与恢复
 - 上游连接错误/超时映射
+- 上游 429/500/502/503/504 在未向客户端发送字节前尝试同模型其他实例
 - SSE 中途失败语义：已发送部分内容后不伪装成功、不切换上游
 - 全局 RPM / TPM / 并发上限
 - `/metrics` Prometheus 文本指标
@@ -155,7 +156,9 @@ ctest --test-dir build --output-on-failure
 - `http_parser`：HTTP 请求行/头/体/半包/非法请求；
 - `router`：模型列表、未知模型、错误路径；
 - `integration_stream`：正常 SSE、客户端断开、非 2xx、上游中途失败、长流；
-- `integration_quota`：TPM 429、并发 429、流结束释放配额。
+- `integration_quota`：TPM 429、并发 429、流结束释放配额；
+- `config`：重复上游名、非法 URL、线程数、负配额、健康间隔；
+- `integration_failover`：非流式/流式 5xx 切换、全部 429 保留上游错误。
 
 集成测试会启动本地 `scripts/echo_upstream.py`，它是 test double，不是真实模型。
 
@@ -185,4 +188,8 @@ P50=2.8ms, P95=4.3ms, P99=6.9ms
 - 没有 namespace/cgroup 沙箱；
 - 没有生产部署/压测数据；
 - 健康检查依赖上游 `GET /v1/models`；
-- SSE 使用 `Connection: close` + chunked，不是 HTTP/2 多路复用。
+- SSE 使用 `Connection: close` + chunked，不是 HTTP/2 多路复用；
+- HTTP 请求解析只支持 `Content-Length`，不支持 chunked 请求体；
+- HTTP/1.1 要求 Host，拒绝重复 Content-Length/Host 和非法头字段名；
+- 健康检查固定为 `GET /v1/models`，未做可配置探测路径；
+- 5xx/429 只做请求内切换，不是熔断半开状态机。

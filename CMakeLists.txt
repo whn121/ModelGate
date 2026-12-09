@@ -57,10 +57,17 @@ target_link_libraries(test_router PRIVATE modelgate_core)
 target_compile_options(test_router PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 add_test(NAME router COMMAND test_router)
 
+add_executable(test_config tests/test_config.cpp)
+target_link_libraries(test_config PRIVATE modelgate_core)
+target_compile_options(test_config PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME config COMMAND test_config)
+
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME integration_stream
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/integration_stream.py)
     add_test(NAME integration_quota
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/integration_quota.py)
+    add_test(NAME integration_failover
+        COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/integration_failover.py)
 endif()
