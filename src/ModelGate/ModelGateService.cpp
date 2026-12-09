@@ -37,6 +37,12 @@ namespace modelgate
             return std::chrono::duration<double>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
         }
+
+        bool retryable_status(int status)
+        {
+            return status == 429 || status == 500 || status == 502 ||
+                   status == 503 || status == 504;
+        }
     }
 
     ModelGateService::ModelGateService(ModelGateConfig config)
@@ -186,6 +192,9 @@ namespace modelgate
 
         std::vector<std::string> tried;
         std::string last_error = "NO_HEALTHY_UPSTREAM";
+        int last_status = 0;
+        std::string last_body;
+        std::string last_upstream;
         for (;;)
         {
             const auto upstream = registry_.Pick(model, tried);
@@ -193,6 +202,15 @@ namespace modelgate
             const auto result = UpstreamClient::Complete(*upstream, request.body);
             if (result.transport_ok)
             {
+                if (retryable_status(result.status))
+                {
+                    tried.push_back(upstream->name);
+                    last_status = result.status;
+                    last_body = result.body;
+                    last_upstream = upstream->name;
+                    last_error = "UPSTREAM_HTTP_" + std::to_string(result.status);
+                    continue;
+                }
                 HttpResponse r;
                 r.status = result.status;
                 r.body = result.body;
@@ -208,6 +226,16 @@ namespace modelgate
             last_error = result.error;
         }
         failed_total_.fetch_add(1);
+        if (last_status >= 300)
+        {
+            HttpResponse r;
+            r.status = last_status;
+            r.body = last_body;
+            r.content_type = "application/json";
+            r.headers.push_back({"X-ModelGate-Upstream", last_upstream});
+            r.headers.push_back({"X-ModelGate-Tried", std::to_string(tried.size())});
+            return r;
+        }
         if (tried.empty()) return JsonError(503, "NO_HEALTHY_UPSTREAM");
         const int status = (last_error == "UPSTREAM_TIMEOUT") ? 504 : 502;
         HttpResponse r = JsonError(status, last_error);
@@ -242,6 +270,9 @@ namespace modelgate
 
         std::vector<std::string> tried;
         std::string last_error = "NO_HEALTHY_UPSTREAM";
+        int last_status = 0;
+        std::string last_body;
+        std::string last_upstream;
         for (;;)
         {
             const auto upstream = registry_.Pick(model, tried);
@@ -272,12 +303,17 @@ namespace modelgate
                 failed_total_.fetch_add(1);
                 return std::nullopt;
             }
-            tried.push_back(upstream->name);
-            registry_.MarkHealthy(upstream->name, false);
-            upstream_error_total_.fetch_add(1);
-            last_error = result.error;
             if (result.status >= 300)
             {
+                if (retryable_status(result.status))
+                {
+                    tried.push_back(upstream->name);
+                    last_status = result.status;
+                    last_body = result.body;
+                    last_upstream = upstream->name;
+                    last_error = "UPSTREAM_HTTP_" + std::to_string(result.status);
+                    continue;
+                }
                 HttpResponse r;
                 r.status = result.status;
                 r.body = result.body;
@@ -286,8 +322,22 @@ namespace modelgate
                 failed_total_.fetch_add(1);
                 return r;
             }
+            tried.push_back(upstream->name);
+            registry_.MarkHealthy(upstream->name, false);
+            upstream_error_total_.fetch_add(1);
+            last_error = result.error;
         }
         failed_total_.fetch_add(1);
+        if (last_status >= 300)
+        {
+            HttpResponse r;
+            r.status = last_status;
+            r.body = last_body;
+            r.content_type = "application/json";
+            r.headers.push_back({"X-ModelGate-Upstream", last_upstream});
+            r.headers.push_back({"X-ModelGate-Tried", std::to_string(tried.size())});
+            return r;
+        }
         if (tried.empty()) return JsonError(503, "NO_HEALTHY_UPSTREAM");
         const int status = (last_error == "UPSTREAM_TIMEOUT") ? 504 : 502;
         return JsonError(status, last_error);
