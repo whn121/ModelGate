@@ -89,5 +89,18 @@ int main()
         assert(error == "INVALID_HEALTH_INTERVAL");
         std::remove(path.c_str());
     }
+    for (const std::string bad_url : {"http://:", "http://127.0.0.1:/v1",
+                                      "http://127.0.0.1:70000/v1",
+                                      "http://127.0.0.1:abc/v1"})
+    {
+        auto body = std::string(kGood);
+        const auto pos = body.find("http://127.0.0.1:18081/v1");
+        body.replace(pos, std::string("http://127.0.0.1:18081/v1").size(), bad_url);
+        modelgate::ModelGateConfig cfg;
+        const auto path = write_config("url_edge", body);
+        assert(!load(path, cfg, error));
+        assert(error == "INVALID_UPSTREAM_URL");
+        std::remove(path.c_str());
+    }
     return 0;
 }

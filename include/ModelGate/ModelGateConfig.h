@@ -29,4 +29,5 @@ namespace modelgate
     };
 
     bool LoadConfig(const std::string& path, ModelGateConfig& out, std::string& error);
+    bool ValidateConfig(const ModelGateConfig& cfg, std::string& error);
 }

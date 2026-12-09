@@ -43,6 +43,12 @@ int main(int argc, char* argv[])
             else if (arg.rfind("--work=", 0) == 0) cfg.work_threads = std::stoi(arg.substr(7));
         }
 
+        if (!modelgate::ValidateConfig(cfg, error))
+        {
+            std::cerr << "[ModelGate] config error after CLI overrides: " << error << '\n';
+            return 1;
+        }
+
         auto& runtime = Config::instance();
         runtime.port = static_cast<uint16_t>(cfg.listen_port);
         runtime.bind_host = cfg.listen_host;
