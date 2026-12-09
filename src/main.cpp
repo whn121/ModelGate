@@ -18,7 +18,7 @@ int main(int argc, char* argv[])
 {
     try
     {
-        std::string config_path = "modelgate/config/modelgate.example.json";
+        std::string config_path = "config/modelgate.example.json";
         for (int i = 1; i < argc; ++i)
         {
             const std::string arg = argv[i];
