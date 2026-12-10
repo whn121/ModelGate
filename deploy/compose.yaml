@@ -19,6 +19,7 @@ services:
     volumes:
       - mysql-data:/var/lib/mysql
       - ../migrations/001_modelgate.sql:/docker-entrypoint-initdb.d/001_modelgate.sql:ro
+      - ../migrations/002_config_sync_precision.sql:/docker-entrypoint-initdb.d/002_config_sync_precision.sql:ro
     healthcheck:
       test: [CMD-SHELL, 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h 127.0.0.1 -u modelgate modelgate -N -e "SELECT version FROM schema_migrations"']
       interval: 2s
@@ -34,7 +35,9 @@ services:
     environment:
       MODELGATE_ADMIN_KEY: ${MODELGATE_ADMIN_KEY:?Set MODELGATE_ADMIN_KEY (24+ chars)}
       MODELGATE_MYSQL_PASSWORD: ${MODELGATE_MYSQL_PASSWORD:?Set MODELGATE_MYSQL_PASSWORD}
-    volumes: [../config/modelgate.compose.json:/etc/modelgate/modelgate.json:ro]
+    volumes:
+      - ../config/modelgate.compose.json:/etc/modelgate/modelgate.json:ro
+      - audit-wal:/var/lib/modelgate
     read_only: true
     tmpfs: [/tmp:size=64m,mode=1777]
     stop_grace_period: 20s
@@ -43,5 +46,6 @@ services:
       mysql: {condition: service_healthy}
       model: {condition: service_started}
 volumes:
+  audit-wal:
   redis-data:
   mysql-data:

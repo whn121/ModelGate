@@ -55,6 +55,7 @@ int main(int argc, char* argv[])
         runtime.io_threads = std::max(1, cfg.io_threads);
         runtime.work_threads = std::max(1, cfg.work_threads);
         runtime.work_queue = cfg.work_queue;
+        runtime.control_threads=cfg.control_threads;runtime.control_queue=cfg.control_queue;runtime.control_timeout_ms=cfg.control_timeout_ms;runtime.queue_timeout_ms=cfg.queue_timeout_ms;
         runtime.log_path=cfg.log_path;runtime.log_level=cfg.log_level=="ERROR"?2:cfg.log_level=="WARN"?1:0;
 
         modelgate::ModelGateService service(cfg);
@@ -68,6 +69,18 @@ int main(int argc, char* argv[])
             auto conn = std::make_shared<Connection>(
                 fd, std::make_unique<Channel>(fd), loop,
                 std::make_unique<HttpProtocol>(cfg.request_max_bytes));
+            std::weak_ptr<Connection> weak=conn;
+            conn->setTaskInitializer([weak,&cfg](Task& task,const std::string& peer){
+                if(auto* request=std::any_cast<HttpRequest>(&task.message_)){
+                    request->peer_address=peer;task.enqueued=request->received_at;
+                    task.control=request->path.rfind("/admin/",0)==0 || request->path=="/metrics" || request->path=="/healthz";
+                }
+                task.deadline=task.enqueued+std::chrono::milliseconds(task.control?cfg.control_timeout_ms:cfg.queue_timeout_ms);
+                task.onExpire_=[weak]{if(auto c=weak.lock()){
+                    HttpResponse response;response.status=503;response.body="{\"error\":{\"code\":\"QUEUE_TIMEOUT\",\"message\":\"QUEUE_TIMEOUT\",\"type\":\"modelgate_error\"}}";
+                    c->sendRaw(response.serialize());c->finishResponse();
+                }};
+            });
             conn->configureOutput(cfg.send_high_bytes,cfg.slow_client_timeout_ms);
             return conn;
         });

@@ -41,6 +41,7 @@ public:
     bool requestAlive() const { return isConnected() && !peerReadClosed_.load(); }
     void configureOutput(std::size_t high, int timeout_ms) { outputHigh_=high; outputTimeoutMs_=timeout_ms; }
 
+    void setTaskInitializer(std::function<void(Task&,const std::string&)> f) { taskInitializer_=std::move(f); }
     Channel* getChannel();                                // 返回内部的 Channel 指针
     void setcloseCallback(std::function<void(int)> close);// 设置连接关闭回调
     void myClose();                                       // 主动关闭连接
@@ -93,6 +94,8 @@ public:
 
     
 private:
+    std::function<void(Task&,const std::string&)> taskInitializer_;
+    std::string peer_address_;
     int afd_;                                  // socket 文件描述符, finishClose 后置 -1
     EventLoop* loop_;                          // 所属的事件循环（该连接所有事件在此 loop 中处理）
     Buffer inBuffer_;                          // 输入缓冲区

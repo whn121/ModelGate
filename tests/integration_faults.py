@@ -34,6 +34,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         j = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         Handler.count += 1
+        Handler.last_request=j
         case = j.get('test_case', 'normal')
         try:
             if case == 'http500':

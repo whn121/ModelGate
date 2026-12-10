@@ -47,77 +47,12 @@ for i=2,#KEYS do redis.call('ZADD',KEYS[i],now+tonumber(ARGV[2]),ARGV[1]);redis.
 return 1
 )lua";
 } // namespace
-TrafficController::TrafficController(const ModelGateConfig &c) : config_(c) {}
-TrafficController::~TrafficController()
-{
-    if (redis_)
-        redisFree(redis_);
-}
-bool TrafficController::Connect()
-{
-    if (redis_ && !redis_->err)
-        return true;
-    if (redis_)
-        redisFree(redis_);
-    timeval t{config_.redis.timeout_ms / 1000, (config_.redis.timeout_ms % 1000) * 1000};
-    redis_ = redisConnectWithTimeout(config_.redis.host.c_str(), config_.redis.port, t);
-    if (!redis_ || redis_->err)
-        return false;
-    redisSetTimeout(redis_, t);
-    const auto pass = Env(config_.redis.password_env);
-    if (!config_.redis.password_env.empty())
-    {
-        if (pass.empty())
-            return false;
-        auto *r = static_cast<redisReply *>(redisCommand(redis_, "AUTH %b", pass.data(), pass.size()));
-        const bool ok = r && r->type != REDIS_REPLY_ERROR;
-        if (r)
-            freeReplyObject(r);
-        if (!ok)
-            return false;
-    }
-    auto *r = static_cast<redisReply *>(redisCommand(redis_, "SELECT %d", config_.redis.db));
-    const bool ok = r && r->type != REDIS_REPLY_ERROR;
-    if (r)
-        freeReplyObject(r);
-    return ok;
-}
-redisReply *TrafficController::Command(const std::vector<std::string> &args)
-{
-    if (!Connect())
-    {
-        ++redis_errors_;
-        if (redis_)
-        {
-            redisFree(redis_);
-            redis_ = nullptr;
-        }
-        return nullptr;
-    }
-    std::vector<const char *> a;
-    std::vector<size_t> n;
-    for (const auto &s : args)
-    {
-        a.push_back(s.data());
-        n.push_back(s.size());
-    }
-    auto *r = static_cast<redisReply *>(redisCommandArgv(redis_, a.size(), a.data(), n.data()));
-    if (!r || r->type == REDIS_REPLY_ERROR)
-    {
-        ++redis_errors_;
-        if (r)
-            freeReplyObject(r);
-        redisFree(redis_);
-        redis_ = nullptr;
-        return nullptr;
-    }
-    return r;
-}
+TrafficController::TrafficController(const ModelGateConfig &c) : config_(c), pool_(c.redis) {}
+TrafficController::~TrafficController() = default;
 bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limits agent, Limits model,
                                 long long budget, std::shared_ptr<Lease> &out, std::string &error,
                                 Limits global)
 {
-    std::lock_guard<std::mutex> g(mutex_);
     auto l = std::make_shared<Lease>();
     l->id = ctx->request_id;
     l->budget = budget;
@@ -138,10 +73,10 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
         for (auto d : limits)
             args.insert(args.end(),
                         {std::to_string(d.rpm), std::to_string(d.tpm), std::to_string(d.concurrency)});
-        auto *r = Command(args);
-        if (!r)
+        auto *r = pool_.Command(args, error);
+        if (!r && error.empty())
             error = "REDIS_UNAVAILABLE";
-        else
+        else if (r)
         {
             if (r->type == REDIS_REPLY_ARRAY && r->elements == 2 && r->element[0]->str)
             {
@@ -165,6 +100,7 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
     }
     else
     {
+        std::lock_guard<std::mutex> g(mutex_);
         const long long now = UnixMillis();
         l->window = now / 60000;
         for (size_t i = 0; i < limits.size(); ++i)
@@ -210,7 +146,10 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
             b.leases[l->id] = now + config_.redis.lease_ms;
         }
     }
-    leases_[l->id] = l;
+    {
+        std::lock_guard<std::mutex> g(mutex_);
+        leases_[l->id] = l;
+    }
     out = l;
     error.clear();
     return true;
@@ -219,11 +158,14 @@ void TrafficController::Release(const std::shared_ptr<Lease> &l, long long actua
 {
     if (!l)
         return;
-    std::lock_guard<std::mutex> g(mutex_);
+    std::lock_guard<std::mutex> lease_lock(l->mutex);
     if (l->released)
         return;
     l->released = true;
-    leases_.erase(l->id);
+    {
+        std::lock_guard<std::mutex> g(mutex_);
+        leases_.erase(l->id);
+    }
     const long long delta = actual < 0 ? 0 : actual - l->budget;
     if (config_.redis.enabled)
     {
@@ -235,53 +177,118 @@ void TrafficController::Release(const std::shared_ptr<Lease> &l, long long actua
             a.push_back(s + ":leases");
         }
         a.insert(a.end(), {l->id, std::to_string(l->window), std::to_string(delta)});
-        auto *r = Command(a);
+        std::string error;
+        auto *r = pool_.Command(a, error);
         if (r)
             freeReplyObject(r); // Unreleased remote leases expire; never fail open.
     }
     else
+    {
+        std::lock_guard<std::mutex> g(mutex_);
         for (const auto &s : l->scopes)
         {
             auto &b = local_[s];
             if (b.leases.erase(l->id) && b.window == l->window)
                 b.tpm += delta;
         }
+    }
 }
 void TrafficController::Renew()
 {
-    std::lock_guard<std::mutex> g(mutex_);
-    for (const auto &entry : leases_)
+    std::unique_lock<std::mutex> cycle(renew_mutex_, std::try_to_lock);
+    if (!cycle.owns_lock())
+        return;
+    std::vector<std::shared_ptr<Lease>> snapshot;
     {
-        const auto &l = entry.second;
-        bool ok = true;
-        if (config_.redis.enabled)
+        std::lock_guard<std::mutex> g(mutex_);
+        for (const auto &e : leases_)
+            snapshot.push_back(e.second);
+    }
+    for (std::size_t offset = 0; offset < snapshot.size(); offset += config_.redis.renew_batch)
+    {
+        std::vector<std::unique_lock<std::mutex>> locks;
+        std::vector<std::shared_ptr<Lease>> selected;
+        std::vector<std::vector<std::string>> commands;
+        for (std::size_t i = offset; i < std::min(snapshot.size(), offset + config_.redis.renew_batch); ++i)
         {
+            auto l = snapshot[i];
+            std::unique_lock<std::mutex> lock(l->mutex, std::try_to_lock);
+            if (!lock.owns_lock())
+            {
+                ++renew_skipped_;
+                continue;
+            }
+            if (l->released)
+                continue;
+            locks.push_back(std::move(lock));
+            selected.push_back(l);
             std::vector<std::string> a = {"EVAL", renew_script, "4",
                                           config_.redis.prefix + ":{quota}:lease:" + l->id};
-            for (const auto &s : l->scopes)
-                a.push_back(s + ":leases");
+            for (const auto &scope : l->scopes)
+                a.push_back(scope + ":leases");
             a.insert(a.end(), {l->id, std::to_string(config_.redis.lease_ms)});
-            auto *r = Command(a);
-            ok = r && r->type == REDIS_REPLY_INTEGER && r->integer == 1;
-            if (r)
-                freeReplyObject(r);
+            commands.push_back(std::move(a));
         }
-        else
-            for (const auto &s : l->scopes)
-                local_[s].leases[l->id] = UnixMillis() + config_.redis.lease_ms;
-        if (!ok)
-            if (auto c = l->context.lock())
-                c->cancelled = true;
+        std::string error;
+        std::vector<redisReply *> replies;
+        if (config_.redis.enabled)
+            replies = pool_.Pipeline(commands, error);
+        for (std::size_t i = 0; i < selected.size(); ++i)
+        {
+            bool ok = true;
+            auto &l = selected[i];
+            if (config_.redis.enabled)
+                ok =
+                    i < replies.size() && replies[i]->type == REDIS_REPLY_INTEGER && replies[i]->integer == 1;
+            else
+            {
+                std::lock_guard<std::mutex> g(mutex_);
+                auto now = UnixMillis();
+                for (const auto &scope : l->scopes)
+                {
+                    auto &leases = local_[scope].leases;
+                    auto it = leases.find(l->id);
+                    if (it == leases.end() || it->second <= now)
+                        ok = false;
+                }
+                if (ok)
+                    for (const auto &scope : l->scopes)
+                        local_[scope].leases[l->id] = now + config_.redis.lease_ms;
+            }
+            if (!ok)
+            {
+                ++renew_failed_;
+                if (auto c = l->context.lock())
+                    c->cancelled = true;
+            }
+        }
+        for (auto *r : replies)
+            freeReplyObject(r);
+    }
+    if (!config_.redis.enabled)
+    {
+        std::lock_guard<std::mutex> g(mutex_);
+        const auto now = UnixMillis();
+        for (auto it = local_.begin(); it != local_.end();)
+        {
+            if (it->second.window < now / 60000 - 2 && it->second.leases.empty())
+                it = local_.erase(it);
+            else
+                ++it;
+        }
     }
 }
 nlohmann::json TrafficController::Stats() const
 {
+    auto j = pool_.Stats();
     std::lock_guard<std::mutex> g(mutex_);
-    return {{"redis_errors_total", redis_errors_},
-            {"active_leases", leases_.size()},
-            {"rpm_limited_total", rpm_limited_},
-            {"tpm_limited_total", tpm_limited_},
-            {"concurrency_limited_total", concurrency_limited_},
-            {"distributed", config_.redis.enabled}};
+    j["active_leases"] = leases_.size();
+    j["rpm_limited_total"] = rpm_limited_.load();
+    j["tpm_limited_total"] = tpm_limited_.load();
+    j["concurrency_limited_total"] = concurrency_limited_.load();
+    j["distributed"] = config_.redis.enabled;
+    j["lease_renew_failed_total"] = renew_failed_.load();
+    j["lease_renew_skipped_total"] = renew_skipped_.load();
+    return j;
 }
 } // namespace modelgate

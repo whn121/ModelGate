@@ -44,6 +44,7 @@ namespace
 
 Server::Server()
     : iopool_(Config::instance().io_threads),
+    controlpool_(Config::instance().control_threads,Config::instance().control_queue),
     workpool_(Config::instance().work_threads,Config::instance().work_queue) {}
 
 Server::~Server()
@@ -86,7 +87,7 @@ bool Server::start()
     acceptor_->listen();
 
     // 设置IO线程池的工作回调：将Task投递给业务线程池
-    iopool_.setCallBack([this](Task&& task) { return workpool_.submit(std::move(task)); });
+    iopool_.setCallBack([this](Task&& task) { return task.control?controlpool_.submit(std::move(task)):workpool_.submit(std::move(task)); });
     
     // 转发业务处理器给 IoThreadPool
     if (businessHandler_) iopool_.setBusinessHandler(businessHandler_);
@@ -133,6 +134,7 @@ void Server::stop()
     if(shutdownHandler_) shutdownHandler_();
     // 4.排空已提交的业务任务
     workpool_.stop();
+    controlpool_.stop();
     if(drainHandler_) drainHandler_();
 
     // 4.5 主 EventLoop 已在 start() 返回前被 SignalHandler 停止，

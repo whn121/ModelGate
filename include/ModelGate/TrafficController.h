@@ -1,7 +1,7 @@
 #pragma once
 #include "ModelGateConfig.h"
+#include "RedisPool.h"
 #include "RequestContext.h"
-#include <hiredis/hiredis.h>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -14,6 +14,7 @@ struct Lease
     std::vector<std::string> scopes;
     long long window = 0, budget = 0;
     bool released = false;
+    std::mutex mutex;
     std::weak_ptr<RequestContext> context;
 };
 class TrafficController
@@ -28,11 +29,10 @@ class TrafficController
     nlohmann::json Stats() const;
 
   private:
-    redisReply *Command(const std::vector<std::string> &);
-    bool Connect();
     ModelGateConfig config_;
     mutable std::mutex mutex_;
-    redisContext *redis_ = nullptr;
+    RedisPool pool_;
+    std::mutex renew_mutex_;
     struct Bucket
     {
         long long window = 0, rpm = 0, tpm = 0;
@@ -40,6 +40,7 @@ class TrafficController
     };
     std::unordered_map<std::string, Bucket> local_;
     std::map<std::string, std::shared_ptr<Lease>> leases_;
-    long long redis_errors_ = 0, rpm_limited_ = 0, tpm_limited_ = 0, concurrency_limited_ = 0;
+    std::atomic<long long> rpm_limited_{0}, tpm_limited_{0}, concurrency_limited_{0}, renew_failed_{0},
+        renew_skipped_{0};
 };
 } // namespace modelgate

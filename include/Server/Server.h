@@ -31,6 +31,7 @@ private:
     EventLoop mainloop_;                 // 主事件循环
     std::unique_ptr<Acceptor> acceptor_; // 接受器
     IoThreadPool iopool_;                // IO线程池
+    WorkThreadPool controlpool_;
     WorkThreadPool workpool_;            // 业务线程池
     std::function<std::shared_ptr<Connection> (int afd, EventLoop* loop)> creator_;
     IoThreadPool::BusinessHandler businessHandler_;

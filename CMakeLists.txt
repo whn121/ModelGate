@@ -35,7 +35,9 @@ set(MODELGATE_CORE
     src/ModelGate/UpstreamClient.cpp
     src/ModelGate/ModelGateService.cpp
     src/ModelGate/RequestContext.cpp
+    src/ModelGate/RedisPool.cpp
     src/ModelGate/TrafficController.cpp
+    src/ModelGate/AuditWal.cpp
     src/ModelGate/Persistence.cpp
 )
 
@@ -51,6 +53,15 @@ target_compile_options(modelgate_core PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(modelgate src/main.cpp)
 target_link_libraries(modelgate PRIVATE modelgate_core)
 target_compile_options(modelgate PRIVATE -Wall -Wextra -Wpedantic)
+
+option(MODELGATE_TSAN "Enable ThreadSanitizer (separate build)" OFF)
+if(MODELGATE_TSAN AND MODELGATE_SANITIZE)
+    message(FATAL_ERROR "TSan and ASan require separate builds")
+endif()
+if(MODELGATE_TSAN)
+    target_compile_options(modelgate_core PUBLIC -fsanitize=thread -fno-omit-frame-pointer -g)
+    target_link_libraries(modelgate_core PUBLIC -fsanitize=thread)
+endif()
 
 option(MODELGATE_SANITIZE "Enable address and undefined behavior sanitizers" OFF)
 if(MODELGATE_SANITIZE)
@@ -84,6 +95,25 @@ target_link_libraries(test_persistence PRIVATE modelgate_core)
 target_compile_options(test_persistence PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 add_test(NAME persistence_queue COMMAND test_persistence)
 
+add_executable(test_wal tests/test_wal.cpp)
+target_link_libraries(test_wal PRIVATE modelgate_core)
+target_link_options(test_wal PRIVATE -Wl,--wrap=write)
+target_compile_options(test_wal PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME wal_format COMMAND test_wal)
+add_executable(test_deadlines tests/test_deadlines.cpp)
+target_link_libraries(test_deadlines PRIVATE modelgate_core)
+target_compile_options(test_deadlines PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME deadlines COMMAND test_deadlines)
+
+add_executable(test_redis_pool tests/test_redis_pool.cpp)
+target_link_libraries(test_redis_pool PRIVATE modelgate_core)
+target_compile_options(test_redis_pool PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+
+add_executable(test_wal_commit_crash tests/test_wal_commit_crash.cpp)
+target_link_libraries(test_wal_commit_crash PRIVATE modelgate_core)
+target_link_options(test_wal_commit_crash PRIVATE -Wl,--wrap=rename)
+target_compile_options(test_wal_commit_crash PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     function(add_modelgate_integration name script)
@@ -92,6 +122,8 @@ if(Python3_Interpreter_FOUND)
                 MODELGATE_BIN=$<TARGET_FILE:modelgate>
                 ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/${script})
     endfunction()
+    add_modelgate_integration(integration_round2 integration_round2.py)
+    set_tests_properties(integration_round2 PROPERTIES TIMEOUT 180 LABELS "redis;mysql;wal;round2")
     add_modelgate_integration(integration_stream integration_stream.py)
     add_modelgate_integration(integration_quota integration_quota.py)
     add_modelgate_integration(integration_failover integration_failover.py)

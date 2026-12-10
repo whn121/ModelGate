@@ -10,6 +10,7 @@
 #include <deque>
 #include <memory>
 #include <thread>
+#include <unordered_map>
 namespace modelgate
 {
 class ModelGateService
@@ -35,6 +36,7 @@ class ModelGateService
         ModelGateConfig config;
         std::shared_ptr<UpstreamRegistry> router;
         long long version;
+        std::unordered_map<std::string, std::pair<std::size_t, std::size_t>> key_index;
     };
     std::shared_ptr<Snapshot> snapshot_;
     ModelGateConfig initial_;
@@ -42,11 +44,21 @@ class ModelGateService
     Persistence persistence_;
     WorkThreadPool stream_pool_;
     std::atomic<bool> stopping_{false}, stopped_{false};
-    std::thread health_thread_, lease_thread_;
+    std::thread health_thread_, lease_thread_, config_thread_;
     std::mutex wait_mutex_, admin_mutex_, metrics_mutex_, auth_mutex_;
     std::condition_variable wake_;
-    long long auth_window_ = 0;
-    int auth_failures_ = 0;
+    struct AuthSource
+    {
+        long long window = 0;
+        int failures = 0;
+    };
+    std::map<std::string, AuthSource> auth_sources_;
+    std::atomic<long long> auth_rejected_{0}, auth_source_overflow_{0};
+    std::atomic<long long> config_sync_last_success_ms_{0}, config_sync_last_attempt_ms_{0},
+        config_sync_errors_{0}, config_authoritative_version_{0}, config_propagation_ms_{0};
+    std::mutex config_samples_mutex_;
+    std::deque<long long> config_propagation_samples_;
+    nlohmann::json SyncStats();
     std::deque<double> latencies_;
     std::map<long long, nlohmann::json> history_;
     std::atomic<long long> requests_{0}, success_{0}, failed_{0}, limited_{0}, cancelled_{0}, streams_{0},
@@ -56,7 +68,9 @@ class ModelGateService
     void Publish(const ModelGateConfig &, long long);
     void HealthLoop();
     void LeaseLoop();
-    bool Authenticate(const HttpRequest &, const ModelGateConfig &, nlohmann::json &agent);
+    void ConfigLoop();
+    bool Authenticate(const HttpRequest &, const std::shared_ptr<Snapshot> &, nlohmann::json &agent,
+                      bool *source_limited = nullptr);
     HttpResponse Admin(const HttpRequest &, const std::shared_ptr<Snapshot> &);
     void Execute(const std::shared_ptr<RequestContext> &, const std::shared_ptr<Snapshot> &,
                  const std::shared_ptr<Lease> &, std::string, Sink, std::function<void()>);

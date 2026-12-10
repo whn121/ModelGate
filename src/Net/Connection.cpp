@@ -2,6 +2,8 @@
 #include "Logger/AsyncLogger.h"
 #include "Metrics/Metrics.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/uio.h> //解决buffer一次只能读一块, 减少系统调用
 #include <utility>
 #include <queue>
@@ -13,6 +15,12 @@ Connection::Connection(int afd, std::unique_ptr<Channel> channel, EventLoop* loo
                        std::unique_ptr<Protocol> protocol)
     : afd_(afd), loop_(loop), channel_(std::move(channel)), protocol_(std::move(protocol))
 {
+    sockaddr_storage peer{};socklen_t size=sizeof peer;char host[INET6_ADDRSTRLEN]{};
+    if(::getpeername(afd_,reinterpret_cast<sockaddr*>(&peer),&size)==0){
+        if(peer.ss_family==AF_INET)inet_ntop(AF_INET,&reinterpret_cast<sockaddr_in*>(&peer)->sin_addr,host,sizeof host);
+        else if(peer.ss_family==AF_INET6)inet_ntop(AF_INET6,&reinterpret_cast<sockaddr_in6*>(&peer)->sin6_addr,host,sizeof host);
+    }
+    peer_address_=host[0]?host:"unknown";
     Metrics::connection_constructed.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -142,6 +150,7 @@ bool Connection::drainFrames()
             Task task;
             task.message_ = protocol_->getMessage();  // 取出解析好的请求消息
 
+            if(taskInitializer_)taskInitializer_(task,peer_address_);
             auto msg = task.message_;
             auto handler = businessHandler_;          // 复制一份，避免成员被并发改
 
@@ -668,9 +677,8 @@ void Connection::handleTaskSubmitFailure(TaskQueue::PushResult result, bool pres
         cancelledTasks.pop();
     }
 
-    // 统一使用现有 EventLoop 关闭流程。
-    // 不在这里直接调用 handleClose()，因为当前线程可能不是所属 IO 线程。
-    close();
+    const std::string body="{\"error\":{\"code\":\"WORK_QUEUE_FULL\",\"message\":\"WORK_QUEUE_FULL\",\"type\":\"modelgate_error\"}}";
+    sendRaw("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body);finishResponse();
 }
 
 void Connection::enqueueTask(Task task)

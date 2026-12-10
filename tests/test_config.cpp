@@ -108,5 +108,17 @@ int main()
         modelgate::ModelGateConfig cfg;auto path=write_config("narrowing",body);
         assert(!load(path,cfg,error));std::remove(path.c_str());
     }
+    {
+        modelgate::ModelGateConfig config;std::string error;
+        auto path=write_config("roundtrip",kGood);assert(load(path,config,error));std::remove(path.c_str());
+        config.redis.pool_size=7;config.control_threads=3;config.config_poll_ms=123;config.config_stale_ms=500;
+        config.models=nlohmann::json::array({{{"name","m"},{"enabled",true},{"max_completion_tokens",16},{"context_tokens",128}}});
+        auto j=modelgate::ConfigJson(config);modelgate::ModelGateConfig loaded;
+        assert(modelgate::ParseConfig(j,loaded,error));assert(loaded.redis.pool_size==7 && loaded.control_threads==3 && loaded.config_poll_ms==123);
+        j["config_sync"]["poll_ms"]=4294967396ULL;assert(!modelgate::ParseConfig(j,loaded,error));
+        j=modelgate::ConfigJson(config);j["redis"]["pool_size"]=0;assert(!modelgate::ParseConfig(j,loaded,error));
+        j=modelgate::ConfigJson(config);j["models"][0]["max_completion_tokens"]=129;assert(!modelgate::ParseConfig(j,loaded,error));
+        j=modelgate::ConfigJson(config);j["audit"]["wal"]["enabled"]=true;assert(!modelgate::ParseConfig(j,loaded,error));
+    }
     return 0;
 }

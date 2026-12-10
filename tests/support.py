@@ -87,10 +87,17 @@ class Processes:
         env['MODELGATE_ADMIN_KEY'] = ADMIN
         p = self.start([BIN, '--config=' + str(path)], name, env)
         addr = cfg['listen']['port']
+        startup=time.monotonic()
         try:
-            eventually(lambda: call(addr, '/healthz', 'GET')[0] == 200)
+            eventually(lambda: call(addr, '/healthz', 'GET')[0] == 200, timeout=8)
+            if time.monotonic()-startup>8:print('Gateway startup_sec',name,time.monotonic()-startup,flush=True)
         except Exception:
-            print((self.directory / (name + '.log')).read_text())
+            print('Failed gateway',name,'exit_code',p.poll(),flush=True)
+            if p.poll() is None:
+                for task in Path('/proc/%d/task'%p.pid).iterdir():
+                    try: print('thread',task.name,'wait', (task/'wchan').read_text(),flush=True)
+                    except OSError: pass
+            print((self.directory / (name + '.log')).read_text(),flush=True)
             raise
         assert p.poll() is None
         return p, addr
@@ -144,7 +151,7 @@ def services(proc):
             raise OSError(r.stderr)
         return r.stdout.strip()
     eventually(lambda: sql('SELECT 1') == '1', timeout=30)
-    sql('CREATE DATABASE modelgate; USE modelgate;\n' + (ROOT / 'migrations/001_modelgate.sql').read_text())
+    sql('CREATE DATABASE modelgate; USE modelgate;\n' + '\n'.join(p.read_text() for p in sorted((ROOT / 'migrations').glob('*.sql'))))
     yield {'redis': rp, 'mysql': mysql, 'mysql_args': mysql_args, 'redis_process': redis, 'sql': sql,
            'mysql_config': {'enabled': True, 'host': 'localhost', 'user': 'root', 'socket': str(sock),
                             'database': 'modelgate', 'timeout_seconds': 1}}

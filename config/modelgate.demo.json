@@ -11,7 +11,10 @@
     "health_interval_ms": 1000,
     "rpm_limit": 0,
     "tpm_limit": 0,
-    "max_concurrency": 8
+    "max_concurrency": 8,
+    "control_threads": 2,
+    "control_queue": 32,
+    "control_timeout_ms": 1000
   },
   "traffic": {
     "request_timeout_ms": 60000,
@@ -32,7 +35,9 @@
   },
   "auth": {
     "enabled": false,
-    "admin_key_env": "MODELGATE_ADMIN_KEY"
+    "admin_key_env": "MODELGATE_ADMIN_KEY",
+    "failures_per_minute": 120,
+    "source_capacity": 4096
   },
   "agents": [],
   "models": [
@@ -80,7 +85,10 @@
     "password_env": "",
     "timeout_ms": 300,
     "lease_ms": 10000,
-    "failure_policy": "deny"
+    "failure_policy": "deny",
+    "pool_size": 4,
+    "pool_wait_ms": 100,
+    "renew_batch": 32
   },
   "mysql": {
     "enabled": false,
@@ -96,10 +104,21 @@
     "queue": 4096,
     "batch": 64,
     "retries": 3,
-    "shutdown_ms": 5000
+    "shutdown_ms": 5000,
+    "wal": {
+      "enabled": false,
+      "directory": "data/audit-wal",
+      "sync_ms": 50,
+      "segment_bytes": 4194304,
+      "max_bytes": 268435456
+    }
   },
   "logging": {
     "path": "modelgate.log",
     "level": "INFO"
+  },
+  "config_sync": {
+    "poll_ms": 500,
+    "stale_ms": 5000
   }
 }

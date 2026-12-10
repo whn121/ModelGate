@@ -20,6 +20,9 @@ struct ModelGateConfig
 {
     std::string listen_host = "127.0.0.1";
     int listen_port = 8080, io_threads = 2, work_threads = 4, stream_threads = 4;
+    int control_threads = 2, control_queue = 32, control_timeout_ms = 1000;
+    int config_poll_ms = 500, config_stale_ms = 5000;
+    int auth_failures_per_minute = 120, auth_source_capacity = 4096;
     int work_queue = 128, stream_queue = 32, queue_timeout_ms = 2000;
     int health_interval_ms = 3000, rpm_limit = 0, tpm_limit = 0, max_concurrency = 0;
     int request_timeout_ms = 60000, slow_client_timeout_ms = 5000;
@@ -35,6 +38,7 @@ struct ModelGateConfig
     {
         bool enabled = false;
         std::string host = "127.0.0.1", password_env, prefix = "modelgate";
+        int pool_size = 4, pool_wait_ms = 100, renew_batch = 32;
         int port = 6379, db = 0, timeout_ms = 300, lease_ms = 10000;
     } redis;
     struct Mysql
@@ -44,6 +48,13 @@ struct ModelGateConfig
                     database = "modelgate", socket;
         int port = 3306, timeout_seconds = 2;
     } mysql;
+    struct Wal
+    {
+        bool enabled = false;
+        std::string directory = "data/audit-wal";
+        int sync_ms = 50;
+        std::size_t segment_bytes = 4 * 1024 * 1024, max_bytes = 256 * 1024 * 1024;
+    } wal;
     int audit_queue = 4096, audit_batch = 64, audit_retries = 3, audit_shutdown_ms = 5000;
     std::vector<UpstreamConfig> upstreams;
 };

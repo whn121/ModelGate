@@ -145,6 +145,10 @@ void ModelGateService::Publish(const ModelGateConfig &c, long long v)
     else
         s->router = std::make_shared<UpstreamRegistry>(c.upstreams, c.circuit_failures, c.circuit_open_ms,
                                                        c.half_open_probes);
+    for (std::size_t a = 0; a < c.agents.size(); ++a)
+        for (std::size_t k = 0; k < c.agents[a]["keys"].size(); ++k)
+            s->key_index.emplace(c.agents[a]["keys"][k].at("digest").get<std::string>(),
+                                 std::make_pair(a, k));
     std::atomic_store(&snapshot_, s);
     history_[v] = Dynamic(c);
     while (history_.size() > 64)
@@ -156,6 +160,7 @@ void ModelGateService::StartHealthChecks()
         return;
     health_thread_ = std::thread([this] { HealthLoop(); });
     lease_thread_ = std::thread([this] { LeaseLoop(); });
+    config_thread_ = std::thread([this] { ConfigLoop(); });
 }
 void ModelGateService::Stop()
 {
@@ -164,6 +169,8 @@ void ModelGateService::Stop()
     BeginStop();
     if (health_thread_.joinable())
         health_thread_.join();
+    if (config_thread_.joinable())
+        config_thread_.join();
     if (lease_thread_.joinable())
         lease_thread_.join();
     stream_pool_.stop();
@@ -181,24 +188,74 @@ void ModelGateService::HealthLoop()
             if (u.enabled)
                 s->router->MarkHealthy(u.name, UpstreamClient::Probe(u, 500));
         }
-        if (initial_.mysql.enabled && !stopping_)
-            try
-            {
-                auto stored = persistence_.Load();
-                if (stored.is_object() && stored.at("version").get<long long>() > SnapshotNow()->version)
-                {
-                    std::lock_guard<std::mutex> g(admin_mutex_);
-                    if (stored.at("version").get<long long>() > SnapshotNow()->version)
-                        Publish(Merge(initial_, stored.at("configuration")), stored.at("version"));
-                }
-            }
-            catch (...)
-            {
-            }
         std::unique_lock<std::mutex> g(wait_mutex_);
         wake_.wait_for(g, std::chrono::milliseconds(s->config.health_interval_ms),
                        [this] { return stopping_.load(); });
     }
+}
+void ModelGateService::ConfigLoop()
+{
+    while (!stopping_)
+    {
+        if (initial_.mysql.enabled)
+        {
+            config_sync_last_attempt_ms_ = UnixMillis();
+            try
+            {
+                auto stored = persistence_.Poll();
+                if (stored.is_object())
+                {
+                    auto authoritative = stored.at("version").get<long long>();
+                    config_authoritative_version_ = authoritative;
+                    if (authoritative > SnapshotNow()->version)
+                    {
+                        std::lock_guard<std::mutex> g(admin_mutex_);
+                        if (authoritative > SnapshotNow()->version)
+                        {
+                            auto next = Merge(initial_, stored.at("configuration"));
+                            Publish(next, authoritative);
+                            auto propagation =
+                                std::max<long long>(0, stored.at("database_time_ms").get<long long>() -
+                                                           stored.at("updated_at_ms").get<long long>());
+                            config_propagation_ms_ = propagation;
+                            std::lock_guard<std::mutex> samples(config_samples_mutex_);
+                            config_propagation_samples_.push_back(propagation);
+                            if (config_propagation_samples_.size() > 1024)
+                                config_propagation_samples_.pop_front();
+                        }
+                    }
+                    config_sync_last_success_ms_ = UnixMillis();
+                }
+            }
+            catch (...)
+            {
+                ++config_sync_errors_;
+            }
+        }
+        std::unique_lock<std::mutex> g(wait_mutex_);
+        wake_.wait_for(g, std::chrono::milliseconds(initial_.config_poll_ms),
+                       [this] { return stopping_.load(); });
+    }
+}
+json ModelGateService::SyncStats()
+{
+    auto last = config_sync_last_success_ms_.load(), now = UnixMillis();
+    auto version = SnapshotNow()->version;
+    json j = {
+        {"config_version", version},
+        {"config_authoritative_version", config_authoritative_version_.load()},
+        {"config_sync_last_success_ms", last},
+        {"config_sync_last_attempt_ms", config_sync_last_attempt_ms_.load()},
+        {"config_sync_errors_total", config_sync_errors_.load()},
+        {"config_propagation_delay_ms", config_propagation_ms_.load()},
+        {"config_sync_stale", initial_.mysql.enabled && (!last || now - last > initial_.config_stale_ms)},
+        {"config_versions_behind", std::max<long long>(0, config_authoritative_version_.load() - version)}};
+    std::lock_guard<std::mutex> g(config_samples_mutex_);
+    std::vector<long long> v(config_propagation_samples_.begin(), config_propagation_samples_.end());
+    std::sort(v.begin(), v.end());
+    for (int p : {50, 95, 99})
+        j["config_propagation_p" + std::to_string(p) + "_ms"] = v.empty() ? 0 : v[(v.size() - 1) * p / 100];
+    return j;
 }
 void ModelGateService::LeaseLoop()
 {
@@ -221,41 +278,61 @@ HttpResponse ModelGateService::Error(int status, const std::string &code) const
         r.headers.emplace_back("Retry-After", status == 429 ? "60" : "1");
     return r;
 }
-bool ModelGateService::Authenticate(const HttpRequest &r, const ModelGateConfig &c, json &agent)
+bool ModelGateService::Authenticate(const HttpRequest &r, const std::shared_ptr<Snapshot> &snapshot,
+                                    json &agent, bool *source_limited)
+
 {
+    const auto &c = snapshot->config;
     if (!c.auth_enabled)
     {
         agent = {{"agent_id", "anonymous"}, {"models", json::array()}};
         return true;
     }
-    {
-        std::lock_guard<std::mutex> g(auth_mutex_);
-        auto w = UnixMillis() / 60000;
-        if (auth_window_ != w)
-        {
-            auth_window_ = w;
-            auth_failures_ = 0;
-        }
-        if (auth_failures_ >= 120)
-            return false;
-    }
     const auto key = Bearer(r);
     const auto digest = Digest(key);
     const auto now = UnixMillis() / 1000;
-    for (const auto &a : c.agents)
-        for (const auto &k : a.at("keys"))
-            if (SecureEqual(k.at("digest"), digest) && !key.empty())
-            {
-                if (a.value("enabled", true) && k.value("enabled", true) &&
-                    (k.value("expires_at", 0LL) == 0 || k.value("expires_at", 0LL) > now))
-                {
-                    agent = a;
-                    return true;
-                }
-            }
+    // Immutable index lookup keeps invalid-key work bounded; valid keys bypass source failure quarantine.
+    const auto found = snapshot->key_index.find(digest);
+    if (found != snapshot->key_index.end() && !key.empty())
+    {
+        const auto &a = snapshot->config.agents[found->second.first];
+        const auto &k = a["keys"][found->second.second];
+        if (SecureEqual(k.at("digest"), digest) && a.value("enabled", true) && k.value("enabled", true) &&
+            (k.value("expires_at", 0LL) == 0 || k.value("expires_at", 0LL) > now))
+        {
+            agent = a;
+            return true;
+        }
+    }
     {
         std::lock_guard<std::mutex> g(auth_mutex_);
-        ++auth_failures_;
+        auto window = UnixMillis() / 60000;
+        for (auto it = auth_sources_.begin(); it != auth_sources_.end();)
+            if (it->second.window < window)
+                it = auth_sources_.erase(it);
+            else
+                ++it;
+        auto it = auth_sources_.find(r.peer_address);
+        if (it == auth_sources_.end())
+        {
+            if (auth_sources_.size() >= static_cast<std::size_t>(c.auth_source_capacity))
+            {
+                ++auth_source_overflow_;
+                ++auth_rejected_;
+                if (source_limited)
+                    *source_limited = true;
+                return false;
+            }
+            it = auth_sources_.emplace(r.peer_address, AuthSource{window, 0}).first;
+        }
+        if (it->second.failures >= c.auth_failures_per_minute)
+        {
+            ++auth_rejected_;
+            if (source_limited)
+                *source_limited = true;
+        }
+        else
+            ++it->second.failures;
     }
     return false;
 }
@@ -311,9 +388,10 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
             return;
         }
         json agent;
-        if (!Authenticate(r, s->config, agent))
+        bool source_limited = false;
+        if (!Authenticate(r, s, agent, &source_limited))
         {
-            send(Error(401, "INVALID_API_KEY"));
+            send(Error(source_limited ? 429 : 401, source_limited ? "AUTH_SOURCE_LIMIT" : "INVALID_API_KEY"));
             return;
         }
         auto data = json::array();
@@ -440,9 +518,10 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
         return;
     }
     json agent;
-    if (!Authenticate(r, s->config, agent))
+    bool source_limited = false;
+    if (!Authenticate(r, s, agent, &source_limited))
     {
-        reject(401, "INVALID_API_KEY");
+        reject(source_limited ? 429 : 401, source_limited ? "AUTH_SOURCE_LIMIT" : "INVALID_API_KEY");
         return;
     }
     ctx->agent_id = agent.at("agent_id");
@@ -491,13 +570,52 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
         reject(400, "INVALID_STREAM_OPTIONS");
         return;
     }
+    for (const auto &policy : s->config.models)
+        if (policy.at("name") == ctx->model)
+        {
+            if (policy.contains("max_completion_tokens"))
+            {
+                auto cap = policy.at("max_completion_tokens").get<long long>();
+                if ((body.contains("max_tokens") && body["max_tokens"].get<long long>() > cap) ||
+                    (body.contains("max_completion_tokens") &&
+                     body["max_completion_tokens"].get<long long>() > cap))
+                {
+                    reject(400, "MODEL_OUTPUT_LIMIT");
+                    return;
+                }
+                if (!body.contains("max_tokens") && !body.contains("max_completion_tokens"))
+                    body["max_completion_tokens"] = budget > 0 ? std::min(cap, budget) : cap;
+            }
+            if (policy.contains("context_tokens"))
+            {
+                auto context = policy.at("context_tokens").get<long long>();
+                if ((budget > 0 && budget > context) ||
+                    (body.contains("max_tokens") && body["max_tokens"].get<long long>() > context) ||
+                    (body.contains("max_completion_tokens") &&
+                     body["max_completion_tokens"].get<long long>() > context))
+                {
+                    reject(400, "MODEL_CONTEXT_BUDGET_LIMIT");
+                    return;
+                }
+            }
+        }
+    if (budget > 0)
+    {
+        auto output = body.contains("max_completion_tokens") ? body["max_completion_tokens"].get<long long>()
+                                                             : body.value("max_tokens", 0LL);
+        if (output * body.value("n", 1LL) > budget)
+        {
+            reject(400, "INVALID_TOKEN_BUDGET");
+            return;
+        }
+    }
     ctx->state = RequestContext::State::VALIDATED;
     std::shared_ptr<Lease> lease;
     std::string error;
     if (!traffic_.Acquire(ctx, al, ml, budget, lease, error,
                           Limits{s->config.rpm_limit, s->config.tpm_limit, s->config.max_concurrency}))
     {
-        reject(error == "REDIS_UNAVAILABLE" ? 503 : 429, error);
+        reject(error.rfind("REDIS_", 0) == 0 ? 503 : 429, error);
         return;
     }
     ctx->admitted = true;
@@ -510,6 +628,21 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
         body["stream_options"]["include_usage"] = true;
         Task task;
         task.enqueued = ctx->start;
+        task.deadline = ctx->start + std::chrono::milliseconds(s->config.queue_timeout_ms);
+        task.onExpire_ = [this, ctx, lease, sink, done]
+        {
+            try
+            {
+                auto out = Error(503, "QUEUE_TIMEOUT");
+                out.headers.emplace_back("X-Request-Id", ctx->request_id);
+                sink(out.serialize());
+                done();
+            }
+            catch (...)
+            {
+            }
+            Finalize(ctx, lease, 503, "QUEUE_TIMEOUT");
+        };
         task.run_ = [this, ctx, s, lease, body = body.dump(), sink, done]
         { Execute(ctx, s, lease, body, sink, done); };
         if (stream_pool_.submit(std::move(task)) != TaskQueue::PushResult::Success)
@@ -794,9 +927,14 @@ std::string ModelGateService::MetricsText()
       << WorkThreadPool::wait_us.load() / 1000000.0 << "\nmodelgate_task_wait_latency_seconds_count "
       << WorkThreadPool::started << "\nmodelgate_audit_finalized_total " << audit_total_ << "\n";
     o << "modelgate_send_pending_peak_bytes " << Metrics::conn_max_send_queue_bytes << "\n";
-    for (const auto &j : {traffic_.Stats(), persistence_.Stats()})
+    o << "modelgate_work_queue_expired_total " << WorkThreadPool::expired
+      << "\nmodelgate_auth_source_limited_total " << auth_rejected_
+      << "\nmodelgate_auth_source_overflow_total " << auth_source_overflow_ << "\n";
+    for (const auto &j : {traffic_.Stats(), persistence_.Stats(), SyncStats()})
         for (auto it = j.begin(); it != j.end(); ++it)
-            if (it.value().is_number())
+            if (it.value().is_boolean())
+                o << "modelgate_" << it.key() << " " << (it.value().get<bool>() ? 1 : 0) << "\n";
+            else if (it.value().is_number())
                 o << "modelgate_" << it.key() << " " << it.value() << "\n";
     std::vector<double> l;
     {
@@ -838,6 +976,7 @@ HttpResponse ModelGateService::Admin(const HttpRequest &r, const std::shared_ptr
                 return ok({{"version", observed->version},
                            {"active_requests", active_.load()},
                            {"streaming_requests", stream_active_.load()},
+                           {"config_sync", SyncStats()},
                            {"traffic", traffic_.Stats()},
                            {"persistence", persistence_.Stats()},
                            {"upstreams", observed->router->Status()}});

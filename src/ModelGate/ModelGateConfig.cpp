@@ -106,6 +106,21 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
         error = e;
         return false;
     };
+    if (c.control_threads < 1 || c.control_threads > 16 || c.control_queue < 1 || c.control_queue > 4096 ||
+        c.control_timeout_ms < 10 || c.control_timeout_ms > 60000 || c.config_poll_ms < 50 ||
+        c.config_poll_ms > 60000 || c.config_stale_ms < c.config_poll_ms || c.config_stale_ms > 3600000)
+        return bad("INVALID_CONTROL_CONFIG");
+    if (c.auth_failures_per_minute < 1 || c.auth_failures_per_minute > 100000 ||
+        c.auth_source_capacity < 16 || c.auth_source_capacity > 65536)
+        return bad("INVALID_AUTH_PROTECTION");
+    if (c.redis.pool_size < 1 || c.redis.pool_size > 32 || c.redis.pool_wait_ms < 1 ||
+        c.redis.pool_wait_ms > 2000 || c.redis.renew_batch < 1 || c.redis.renew_batch > 128)
+        return bad("INVALID_REDIS_POOL");
+    if (c.wal.sync_ms < 0 || c.wal.sync_ms > 1000 || c.wal.segment_bytes < 1024 ||
+        c.wal.segment_bytes > 64 * 1024 * 1024 || c.wal.max_bytes < c.wal.segment_bytes ||
+        c.wal.max_bytes > 1024ULL * 1024 * 1024 ||
+        (c.wal.enabled && (!c.mysql.enabled || c.wal.directory.empty())))
+        return bad("INVALID_WAL");
     if (c.listen_host.empty())
         return bad("INVALID_LISTEN_HOST");
     if (c.listen_port < 1 || c.listen_port > 65535)
@@ -225,6 +240,12 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
             if (!id(name) || !names.insert(name).second)
                 return bad("INVALID_MODEL");
             (void)m.value("enabled", true);
+            for (auto key : {"max_completion_tokens", "context_tokens"})
+                if (m.contains(key) && (!m[key].is_number_integer() || m[key] < 1 || m[key] > 1000000000))
+                    return bad("INVALID_MODEL_TOKEN_POLICY");
+            if (m.contains("max_completion_tokens") && m.contains("context_tokens") &&
+                m["max_completion_tokens"] > m["context_tokens"])
+                return bad("INVALID_MODEL_TOKEN_POLICY");
         }
     }
     catch (...)
@@ -265,7 +286,22 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
                                                       "queue",
                                                       "batch",
                                                       "retries",
-                                                      "shutdown_ms"};
+                                                      "shutdown_ms",
+                                                      "control_threads",
+                                                      "control_queue",
+                                                      "control_timeout_ms",
+                                                      "config_poll_ms",
+                                                      "poll_ms",
+                                                      "stale_ms",
+                                                      "config_stale_ms",
+                                                      "failures_per_minute",
+                                                      "source_capacity",
+                                                      "pool_size",
+                                                      "pool_wait_ms",
+                                                      "renew_batch",
+                                                      "sync_ms",
+                                                      "segment_bytes",
+                                                      "max_bytes"};
         std::function<void(const json &)> check = [&](const json &v)
         {
             if (v.is_array())
@@ -293,6 +329,12 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.io_threads = l.value("io_threads", c.io_threads);
         c.work_threads = l.value("work_threads", c.work_threads);
         c.stream_threads = l.value("stream_threads", c.stream_threads);
+        c.control_threads = l.value("control_threads", c.control_threads);
+        c.control_queue = l.value("control_queue", c.control_queue);
+        c.control_timeout_ms = l.value("control_timeout_ms", c.control_timeout_ms);
+        auto sync = r.value("config_sync", json::object());
+        c.config_poll_ms = sync.value("poll_ms", c.config_poll_ms);
+        c.config_stale_ms = sync.value("stale_ms", c.config_stale_ms);
         c.work_queue = l.value("work_queue", c.work_queue);
         c.stream_queue = l.value("stream_queue", c.stream_queue);
         c.queue_timeout_ms = l.value("queue_timeout_ms", c.queue_timeout_ms);
@@ -316,6 +358,8 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.log_level = logging.value("level", c.log_level);
         c.agent_defaults = ReadLimits(t.value("agent_defaults", json::object()));
         const auto a = r.value("auth", json::object());
+        c.auth_failures_per_minute = a.value("failures_per_minute", c.auth_failures_per_minute);
+        c.auth_source_capacity = a.value("source_capacity", c.auth_source_capacity);
         c.auth_enabled = a.value("enabled", true);
         c.admin_key_env = a.value("admin_key_env", c.admin_key_env);
         c.agents = r.value("agents", json::array());
@@ -324,6 +368,9 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
             c.upstreams.push_back({u.at("name"), u.at("model"), u.at("base_url"), u.value("api_key_env", ""),
                                    u.value("timeout_ms", 60000L), u.value("enabled", true)});
         const auto redis = r.value("redis", json::object());
+        c.redis.pool_size = redis.value("pool_size", c.redis.pool_size);
+        c.redis.pool_wait_ms = redis.value("pool_wait_ms", c.redis.pool_wait_ms);
+        c.redis.renew_batch = redis.value("renew_batch", c.redis.renew_batch);
         c.redis.enabled = redis.value("enabled", false);
         c.redis.host = redis.value("host", c.redis.host);
         c.redis.port = redis.value("port", c.redis.port);
@@ -344,6 +391,12 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.mysql.socket = db.value("socket", "");
         c.mysql.timeout_seconds = db.value("timeout_seconds", c.mysql.timeout_seconds);
         const auto audit = r.value("audit", json::object());
+        auto wal = audit.value("wal", json::object());
+        c.wal.enabled = wal.value("enabled", false);
+        c.wal.directory = wal.value("directory", c.wal.directory);
+        c.wal.sync_ms = wal.value("sync_ms", c.wal.sync_ms);
+        c.wal.segment_bytes = wal.value("segment_bytes", c.wal.segment_bytes);
+        c.wal.max_bytes = wal.value("max_bytes", c.wal.max_bytes);
         c.audit_queue = audit.value("queue", c.audit_queue);
         c.audit_batch = audit.value("batch", c.audit_batch);
         c.audit_retries = audit.value("retries", c.audit_retries);
@@ -395,6 +448,9 @@ json ConfigJson(const ModelGateConfig &c)
               {"io_threads", c.io_threads},
               {"work_threads", c.work_threads},
               {"stream_threads", c.stream_threads},
+              {"control_threads", c.control_threads},
+              {"control_queue", c.control_queue},
+              {"control_timeout_ms", c.control_timeout_ms},
               {"work_queue", c.work_queue},
               {"stream_queue", c.stream_queue},
               {"queue_timeout_ms", c.queue_timeout_ms},
@@ -417,8 +473,13 @@ json ConfigJson(const ModelGateConfig &c)
                {{"rpm", c.agent_defaults.rpm},
                 {"tpm", c.agent_defaults.tpm},
                 {"concurrency", c.agent_defaults.concurrency}}}}},
+            {"config_sync", {{"poll_ms", c.config_poll_ms}, {"stale_ms", c.config_stale_ms}}},
             {"logging", {{"path", c.log_path}, {"level", c.log_level}}},
-            {"auth", {{"enabled", c.auth_enabled}, {"admin_key_env", c.admin_key_env}}},
+            {"auth",
+             {{"enabled", c.auth_enabled},
+              {"admin_key_env", c.admin_key_env},
+              {"failures_per_minute", c.auth_failures_per_minute},
+              {"source_capacity", c.auth_source_capacity}}},
             {"agents", c.agents},
             {"models", c.models},
             {"upstreams", u},
@@ -431,6 +492,9 @@ json ConfigJson(const ModelGateConfig &c)
               {"password_env", c.redis.password_env},
               {"timeout_ms", c.redis.timeout_ms},
               {"lease_ms", c.redis.lease_ms},
+              {"pool_size", c.redis.pool_size},
+              {"pool_wait_ms", c.redis.pool_wait_ms},
+              {"renew_batch", c.redis.renew_batch},
               {"failure_policy", "deny"}}},
             {"mysql",
              {{"enabled", c.mysql.enabled},
@@ -442,7 +506,13 @@ json ConfigJson(const ModelGateConfig &c)
               {"socket", c.mysql.socket},
               {"timeout_seconds", c.mysql.timeout_seconds}}},
             {"audit",
-             {{"queue", c.audit_queue},
+             {{"wal",
+               {{"enabled", c.wal.enabled},
+                {"directory", c.wal.directory},
+                {"sync_ms", c.wal.sync_ms},
+                {"segment_bytes", c.wal.segment_bytes},
+                {"max_bytes", c.wal.max_bytes}}},
+              {"queue", c.audit_queue},
               {"batch", c.audit_batch},
               {"retries", c.audit_retries},
               {"shutdown_ms", c.audit_shutdown_ms}}}};

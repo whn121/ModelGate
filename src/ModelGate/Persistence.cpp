@@ -6,8 +6,28 @@
 namespace modelgate
 {
 using json = nlohmann::json;
+namespace
+{
+void InitializeMysql()
+{
+    static std::once_flag once;
+    std::call_once(once,
+                   []
+                   {
+                       if (mysql_library_init(0, nullptr, nullptr) != 0)
+                           throw std::runtime_error("MYSQL_LIBRARY_INIT_FAILED");
+                   });
+}
+} // namespace
+
 Persistence::Persistence(const ModelGateConfig &c) : config_(c)
 {
+    if (c.mysql.enabled)
+        InitializeMysql(); // Must finish before concurrent control/replay mysql_init calls.
+    if (c.wal.enabled)
+        wal_ = std::make_unique<AuditWal>(c.wal);
+    if (c.wal.enabled)
+        spooler_ = std::thread([this] { Spool(); });
     if (c.mysql.enabled)
         writer_ = std::thread([this] { Writer(); });
 }
@@ -18,6 +38,8 @@ Persistence::~Persistence()
         mysql_close(control_);
     if (audit_)
         mysql_close(audit_);
+    if (poll_)
+        mysql_close(poll_);
 }
 bool Persistence::Connect(MYSQL *&db)
 {
@@ -166,6 +188,33 @@ json Persistence::Load()
         {
             mysql_close(control_);
             control_ = nullptr;
+        }
+        throw;
+    }
+}
+nlohmann::json Persistence::Poll()
+{
+    if (!config_.mysql.enabled)
+        return nullptr;
+    std::lock_guard<std::mutex> g(poll_mutex_);
+    try
+    {
+        auto rows = Execute(poll_, "SELECT version,configuration,CAST(UNIX_TIMESTAMP(updated_at)*1000 AS "
+                                   "SIGNED),CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS SIGNED) FROM "
+                                   "control_state WHERE id=1");
+        if (rows.empty())
+            return nullptr;
+        return {{"version", std::stoll(rows[0][0])},
+                {"configuration", json::parse(rows[0][1])},
+                {"updated_at_ms", std::stoll(rows[0][2])},
+                {"database_time_ms", std::stoll(rows[0][3])}};
+    }
+    catch (...)
+    {
+        if (poll_)
+        {
+            mysql_close(poll_);
+            poll_ = nullptr;
         }
         throw;
     }
@@ -343,8 +392,106 @@ void Persistence::Enqueue(json record)
     queue_.push_back(std::move(record));
     cv_.notify_one();
 }
+void Persistence::WriteBatch(const std::vector<json> &batch)
+{
+    Execute(audit_, "START TRANSACTION");
+    for (const auto &r : batch)
+    {
+        Execute(audit_,
+                "INSERT INTO "
+                "request_audits(request_id,request_time,agent_id,model,http_status,state,record) "
+                "VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE request_id=VALUES(request_id)",
+                {r.at("request_id"), std::to_string(r.at("request_time").get<long long>()), r.at("agent_id"),
+                 r.at("model"), std::to_string(r.at("http_status").get<int>()), r.at("state"), r.dump()});
+        const auto u = r.at("usage");
+        auto token = [&](const char *key)
+        { return u.is_object() && u.contains(key) ? std::to_string(u.at(key).get<long long>()) : ""; };
+        Execute(audit_,
+                "INSERT INTO "
+                "usage_records(request_id,agent_id,model,input_tokens,output_tokens,total_tokens,"
+                "usage_source,created_at) VALUES(?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),?,?) "
+                "ON DUPLICATE KEY UPDATE request_id=VALUES(request_id)",
+                {r.at("request_id"), r.at("agent_id"), r.at("model"), token("prompt_tokens"),
+                 token("completion_tokens"), token("total_tokens"),
+                 u.is_object() ? "upstream" : "unavailable",
+                 std::to_string(r.at("request_time").get<long long>())});
+    }
+    Execute(audit_, "COMMIT");
+}
+void Persistence::Spool()
+{
+    for (;;)
+    {
+        std::vector<json> batch;
+        {
+            std::unique_lock<std::mutex> g(queue_mutex_);
+            cv_.wait(g, [this] { return stopped_ || !queue_.empty(); });
+            if (!stopped_)
+                cv_.wait_for(
+                    g, std::chrono::milliseconds(config_.wal.sync_ms),
+                    [this] { return stopped_ || queue_.size() >= static_cast<size_t>(config_.audit_batch); });
+            if (stopped_ && (queue_.empty() || std::chrono::steady_clock::now() >= stop_deadline_))
+            {
+                dropped_ += queue_.size();
+                queue_.clear();
+                spool_done_ = true;
+                cv_.notify_all();
+                break;
+            }
+            while (!queue_.empty() && batch.size() < static_cast<size_t>(config_.audit_batch))
+            {
+                batch.push_back(std::move(queue_.front()));
+                queue_.pop_front();
+            }
+        }
+        if (!batch.empty() && !wal_->Append(batch))
+            dropped_ += batch.size();
+        cv_.notify_all();
+    }
+}
 void Persistence::Writer()
 {
+    if (wal_)
+    {
+        for (;;)
+        {
+            {
+                std::lock_guard<std::mutex> g(queue_mutex_);
+                if (stopped_ && std::chrono::steady_clock::now() >= stop_deadline_)
+                    break;
+            }
+            try
+            {
+                auto records = wal_->Read(config_.audit_batch);
+                if (records.empty())
+                {
+                    std::unique_lock<std::mutex> g(queue_mutex_);
+                    if (stopped_ && spool_done_)
+                        break;
+                    cv_.wait_for(g, std::chrono::milliseconds(20));
+                    continue;
+                }
+                std::vector<json> batch;
+                for (const auto &r : records)
+                    batch.push_back(r.data);
+                WriteBatch(batch);
+                wal_->Commit(records.back().sequence);
+                written_ += batch.size();
+            }
+            catch (...)
+            {
+                ++failed_;
+                if (audit_)
+                {
+                    mysql_close(audit_);
+                    audit_ = nullptr;
+                }
+                std::unique_lock<std::mutex> g(queue_mutex_);
+                cv_.wait_for(g, std::chrono::milliseconds(200));
+            }
+        }
+        return;
+    }
     for (;;)
     {
         std::vector<json> batch;
@@ -370,34 +517,7 @@ void Persistence::Writer()
         {
             try
             {
-                Execute(audit_, "START TRANSACTION");
-                for (const auto &r : batch)
-                {
-                    Execute(audit_,
-                            "INSERT INTO "
-                            "request_audits(request_id,request_time,agent_id,model,http_status,state,record) "
-                            "VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE request_id=VALUES(request_id)",
-                            {r.at("request_id"), std::to_string(r.at("request_time").get<long long>()),
-                             r.at("agent_id"), r.at("model"), std::to_string(r.at("http_status").get<int>()),
-                             r.at("state"), r.dump()});
-                    const auto u = r.at("usage");
-                    auto token = [&](const char *key)
-                    {
-                        return u.is_object() && u.contains(key) ? std::to_string(u.at(key).get<long long>())
-                                                                : "";
-                    };
-                    Execute(
-                        audit_,
-                        "INSERT INTO "
-                        "usage_records(request_id,agent_id,model,input_tokens,output_tokens,total_tokens,"
-                        "usage_source,created_at) VALUES(?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),?,?) "
-                        "ON DUPLICATE KEY UPDATE request_id=VALUES(request_id)",
-                        {r.at("request_id"), r.at("agent_id"), r.at("model"), token("prompt_tokens"),
-                         token("completion_tokens"), token("total_tokens"),
-                         u.is_object() ? "upstream" : "unavailable",
-                         std::to_string(r.at("request_time").get<long long>())});
-                }
-                Execute(audit_, "COMMIT");
+                WriteBatch(batch);
                 written_ += batch.size();
                 success = true;
                 break;
@@ -431,16 +551,21 @@ void Persistence::Stop()
             std::chrono::steady_clock::now() + std::chrono::milliseconds(config_.audit_shutdown_ms);
         cv_.notify_all();
     }
+    if (spooler_.joinable())
+        spooler_.join();
     if (writer_.joinable())
         writer_.join();
 }
 json Persistence::Stats() const
 {
+    auto j = wal_ ? wal_->Stats() : json::object();
     std::lock_guard<std::mutex> g(queue_mutex_);
-    return {{"audit_queue_size", queue_.size()},
-            {"audit_write_success_total", written_.load()},
-            {"audit_write_failed_total", failed_.load()},
-            {"audit_dropped_total", dropped_.load()},
-            {"mysql_connection_errors_total", errors_.load()}};
+    j["audit_queue_size"] = queue_.size();
+    j["audit_write_success_total"] = written_.load();
+    j["audit_write_failed_total"] = failed_.load();
+    j["audit_dropped_total"] = dropped_.load();
+    j["mysql_connection_errors_total"] = errors_.load();
+    j["wal_enabled"] = config_.wal.enabled;
+    return j;
 }
 } // namespace modelgate
