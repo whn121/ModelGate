@@ -1,5 +1,7 @@
 # HTTP API
 
+> 以下保留第一轮API记录。第二轮改变的并发、WAL、队列、配置同步和认证语义以 [第二轮文档](round2/README.md) 为准；第一轮原始验证输出继续保留。
+
 所有接口在 ModelGate 同一服务端口，无 Web 管理后台。仅支持 HTTP/1.0、HTTP/1.1，每连接处理一个请求，响应 Connection: close；客户端每次新建或自动重连。请求支持 Content-Length，不接受 chunked 上传、重复 Host/Content-Length/Authorization 等关键头。头部上限 64 KiB；请求体默认最多 1 MiB，可调小。管理接口不接受普通 Agent key。
 
 ## 认证与 Key

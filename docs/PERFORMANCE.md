@@ -1,5 +1,7 @@
 # 本次短测性能与边界
 
+> 以下保留第一轮性能记录。第二轮改变的并发、WAL、队列、配置同步和认证语义以 [第二轮文档](round2/README.md) 为准；第一轮原始验证输出继续保留。
+
 日期：2026-12-10。Linux WSL2 x86_64，Intel i7-13650HX，暴露 4 个逻辑 CPU，GCC 13.3.0，干净 Release 构建。模型请求来自本机 Python Mock，Redis 7.0.15/MySQL 8.0.46 是真实本地服务。最终 Release 与 Sanitizer 验收同时运行，存在共享 CPU/IO 干扰；这些是实际短测，**不是隔离容量、真实模型吞吐或生产 SLA**。
 
 | 场景 | 请求/并发 | 时长 s | QPS | P50 ms | P95 ms | P99 ms |

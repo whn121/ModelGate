@@ -1,0 +1,88 @@
+$ uname -a
+Linux whn 6.6.114.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Mon Dec  1 20:46:23 UTC 2025 x86_64 x86_64 x86_64 GNU/Linux
+
+exit=0
+$ c++ --version
+c++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Copyright (C) 2023 Free Software Foundation, Inc.
+This is free software; see the source for copying conditions.  There is NO
+warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+
+exit=0
+$ clang++-18 --version
+Ubuntu clang version 18.1.3 (1ubuntu1)
+Target: x86_64-pc-linux-gnu
+Thread model: posix
+InstalledDir: /usr/bin
+
+exit=0
+$ cmake --version
+cmake version 3.28.3
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+
+exit=0
+$ redis-server --version
+Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=9d5b9ad0902a17d6
+
+exit=0
+$ mysqld --version
+/usr/sbin/mysqld  Ver 8.0.46-0ubuntu0.24.04.6 for Linux on x86_64 ((Ubuntu))
+
+exit=0
+$ docker compose version
+docker: unknown command: docker compose
+
+Run 'docker --help' for more information
+
+exit=1
+$ docker-compose --version
+NOT INSTALLED
+$ nginx -v
+NOT INSTALLED
+$ sha256sum /tmp/modelgate-r2-release/modelgate
+221f367aa733031fc46dda513110f8dd5a1057663681c19fa9456bfc20c5ad20  /tmp/modelgate-r2-release/modelgate
+
+exit=0
+$ ldd /tmp/modelgate-r2-release/modelgate
+	linux-vdso.so.1 (0x00007ffe49bc9000)
+	libcurl.so.4 => /lib/x86_64-linux-gnu/libcurl.so.4 (0x00007e78ccf93000)
+	libcrypto.so.3 => /lib/x86_64-linux-gnu/libcrypto.so.3 (0x00007e78cca00000)
+	libhiredis.so.1.1.0 => /lib/x86_64-linux-gnu/libhiredis.so.1.1.0 (0x00007e78ccf7e000)
+	libmysqlclient.so.21 => /lib/x86_64-linux-gnu/libmysqlclient.so.21 (0x00007e78cc200000)
+	libstdc++.so.6 => /lib/x86_64-linux-gnu/libstdc++.so.6 (0x00007e78cbe00000)
+	libgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007e78ccf4e000)
+	libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007e78cba00000)
+	libnghttp2.so.14 => /lib/x86_64-linux-gnu/libnghttp2.so.14 (0x00007e78ccf23000)
+	libidn2.so.0 => /lib/x86_64-linux-gnu/libidn2.so.0 (0x00007e78cc9de000)
+	librtmp.so.1 => /lib/x86_64-linux-gnu/librtmp.so.1 (0x00007e78cc9c0000)
+	libssh.so.4 => /lib/x86_64-linux-gnu/libssh.so.4 (0x00007e78cc94e000)
+	libpsl.so.5 => /lib/x86_64-linux-gnu/libpsl.so.5 (0x00007e78cc93a000)
+	libssl.so.3 => /lib/x86_64-linux-gnu/libssl.so.3 (0x00007e78cc890000)
+	libgssapi_krb5.so.2 => /lib/x86_64-linux-gnu/libgssapi_krb5.so.2 (0x00007e78cc1ac000)
+	libldap.so.2 => /lib/x86_64-linux-gnu/libldap.so.2 (0x00007e78cc14e000)
+	liblber.so.2 => /lib/x86_64-linux-gnu/liblber.so.2 (0x00007e78cc880000)
+	libzstd.so.1 => /lib/x86_64-linux-gnu/libzstd.so.1 (0x00007e78cc094000)
+	libbrotlidec.so.1 => /lib/x86_64-linux-gnu/libbrotlidec.so.1 (0x00007e78cc086000)
+	libz.so.1 => /lib/x86_64-linux-gnu/libz.so.1 (0x00007e78cbde4000)
+	libresolv.so.2 => /lib/x86_64-linux-gnu/libresolv.so.2 (0x00007e78cbdd2000)
+	/lib64/ld-linux-x86-64.so.2 (0x00007e78cd17b000)
+	libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007e78cbce9000)
+	libunistring.so.5 => /lib/x86_64-linux-gnu/libunistring.so.5 (0x00007e78cb853000)
+	libgnutls.so.30 => /lib/x86_64-linux-gnu/libgnutls.so.30 (0x00007e78cb658000)
+	libhogweed.so.6 => /lib/x86_64-linux-gnu/libhogweed.so.6 (0x00007e78cbca1000)
+	libnettle.so.8 => /lib/x86_64-linux-gnu/libnettle.so.8 (0x00007e78cbc4c000)
+	libgmp.so.10 => /lib/x86_64-linux-gnu/libgmp.so.10 (0x00007e78cb5d4000)
+	libkrb5.so.3 => /lib/x86_64-linux-gnu/libkrb5.so.3 (0x00007e78cb50b000)
+	libk5crypto.so.3 => /lib/x86_64-linux-gnu/libk5crypto.so.3 (0x00007e78cbc20000)
+	libcom_err.so.2 => /lib/x86_64-linux-gnu/libcom_err.so.2 (0x00007e78ccf15000)
+	libkrb5support.so.0 => /lib/x86_64-linux-gnu/libkrb5support.so.0 (0x00007e78cbc13000)
+	libsasl2.so.2 => /lib/x86_64-linux-gnu/libsasl2.so.2 (0x00007e78cb4f1000)
+	libbrotlicommon.so.1 => /lib/x86_64-linux-gnu/libbrotlicommon.so.1 (0x00007e78cb4ce000)
+	libp11-kit.so.0 => /lib/x86_64-linux-gnu/libp11-kit.so.0 (0x00007e78cb32a000)
+	libtasn1.so.6 => /lib/x86_64-linux-gnu/libtasn1.so.6 (0x00007e78cb314000)
+	libkeyutils.so.1 => /lib/x86_64-linux-gnu/libkeyutils.so.1 (0x00007e78cb30d000)
+	libffi.so.8 => /lib/x86_64-linux-gnu/libffi.so.8 (0x00007e78cb301000)
+
+exit=0

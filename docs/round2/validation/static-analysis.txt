@@ -1,0 +1,20 @@
+[1/6] Processing file /home/whn/ModelGate/src/ModelGate/RedisPool.cpp.
+2 warnings generated.
+[2/6] Processing file /home/whn/ModelGate/src/ModelGate/TrafficController.cpp.
+3 warnings generated.
+[3/6] Processing file /home/whn/ModelGate/src/ModelGate/AuditWal.cpp.
+5 warnings generated.
+[4/6] Processing file /home/whn/ModelGate/src/ModelGate/Persistence.cpp.
+7 warnings generated.
+[5/6] Processing file /home/whn/ModelGate/src/ThreadPool/TaskQueue.cpp.
+9 warnings generated.
+[6/6] Processing file /home/whn/ModelGate/src/ThreadPool/WorkThreadPool.cpp.
+9 warnings generated.
+/home/whn/ModelGate/src/ThreadPool/TaskQueue.cpp:5:42: warning: 'task' used after it was moved [bugprone-use-after-move]
+    5 |     if (result != PushResult::Success && task.onComplete_)
+      |                                          ^
+/home/whn/ModelGate/src/ThreadPool/TaskQueue.cpp:4:19: note: move occurred here
+    4 |     auto result = tryPush(std::move(task));
+      |                   ^
+Suppressed 8 warnings (8 in non-user code).
+Use -header-filter=.* to display errors from all non-system headers. Use -system-headers to display errors from system headers as well.

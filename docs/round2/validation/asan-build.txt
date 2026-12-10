@@ -1,0 +1,15 @@
+[ 54%] Built target modelgate_core
+[ 59%] Built target test_http_parser
+[ 63%] Built target test_router
+[ 68%] Built target modelgate
+[ 72%] Built target test_persistence
+[ 77%] Built target test_config
+[ 81%] Built target test_traffic
+[ 86%] Built target test_deadlines
+[ 90%] Built target test_wal
+[ 93%] Building CXX object CMakeFiles/test_redis_pool.dir/tests/test_redis_pool.cpp.o
+[ 95%] Building CXX object CMakeFiles/test_wal_commit_crash.dir/tests/test_wal_commit_crash.cpp.o
+[ 97%] Linking CXX executable test_wal_commit_crash
+[ 97%] Built target test_wal_commit_crash
+[100%] Linking CXX executable test_redis_pool
+[100%] Built target test_redis_pool

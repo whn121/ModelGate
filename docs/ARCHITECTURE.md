@@ -1,5 +1,7 @@
 # ModelGate 架构与实现
 
+> 以下保留第一轮架构记录。第二轮改变的并发、WAL、队列、配置同步和认证语义以 [第二轮文档](round2/README.md) 为准；第一轮原始验证输出继续保留。
+
 ## 定位与保留的基础
 
 C++17 单服务模型接入与流量治理网关。保留 Socket/Buffer、Channel、EventLoop、Acceptor、Connection、IO/工作线程池及 HTTP 实现；没有另外启动一个网关进程。Agent 编排、工具调用、推理和 GPU/KV Cache 调度属于调用端或上游。

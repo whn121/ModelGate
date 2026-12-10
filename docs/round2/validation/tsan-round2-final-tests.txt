@@ -1,0 +1,43 @@
+Internal ctest changing into directory: /tmp/modelgate-r2-tsan
+UpdateCTestConfiguration  from :/tmp/modelgate-r2-tsan/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/tmp/modelgate-r2-tsan/DartConfiguration.tcl
+Test project /tmp/modelgate-r2-tsan
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 8
+    Start 8: integration_round2
+
+8: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-r2-tsan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_round2.py"
+8: Working Directory: /tmp/modelgate-r2-tsan
+8: Test timeout computed to be: 180
+8: Socket-source failure quarantine, forged XFF ignored, valid keys usable on attacked source: PASS
+8: Saturated data workers: queued tasks expire/close promptly, no upstream calls; control pool stays live: PASS
+8: MySQL control-plane lock does not occupy data workers: PASS
+8: All control workers blocked in MySQL: queued control task expires, data request still succeeds: PASS
+8: CONFIG_PROPAGATION_MS {"count": 8, "values": [92.48455199849559, 91.78729599807411, 101.50527799851261, 99.47134499816457, 122.69411399756791, 114.3466370049282, 89.40176999749383, 86.54407900030492], "max": 122.69411399756791}
+8: B-only MySQL account outage: stale old snapshot survives; A publishes; B unlock reconnects/converges: PASS
+8: REAL WAL: confirmed fdatasync -> MySQL down -> SIGKILL -> scan/replay -> one audit and usage row -> restart idempotency: PASS
+8: MySQL recovery: stale flag clears and second instance converges to later config: PASS
+8: POOL_EXHAUSTION {"redis_errors_total":0,"redis_operation_p50_seconds":0.000127,"redis_operation_p95_seconds":0.000127,"redis_operation_p99_seconds":0.000127,"redis_operation_seconds_sum":0.24356,"redis_operations_total":2,"redis_pool_capacity":1,"redis_pool_in_use":0,"redis_pool_timeouts_total":1,"redis_pool_wait_p50_seconds":2.5e-05,"redis_pool_wait_p95_seconds":2.5e-05,"redis_pool_wait_p99_seconds":2.5e-05,"redis_pool_wait_seconds_sum":0.020119,"redis_reconnects_total":1}
+8: LEASE_RENEWAL {"active_leases":128,"concurrency_limited_total":0,"distributed":true,"lease_renew_failed_total":0,"lease_renew_skipped_total":0,"redis_errors_total":0,"redis_operation_p50_seconds":0.000523,"redis_operation_p95_seconds":0.000924,"redis_operation_p99_seconds":0.00124,"redis_operation_seconds_sum":0.21575,"redis_operations_total":4736,"redis_pool_capacity":4,"redis_pool_in_use":0,"redis_pool_timeouts_total":0,"redis_pool_wait_p50_seconds":2e-06,"redis_pool_wait_p95_seconds":4e-06,"redis_pool_wait_p99_seconds":6e-06,"redis_pool_wait_seconds_sum":0.000844,"redis_reconnects_total":1,"rpm_limited_total":0,"tpm_limited_total":0}
+8: RENEW_RELEASE_RACE {"active_leases":0,"concurrency_limited_total":0,"distributed":true,"lease_renew_failed_total":0,"lease_renew_skipped_total":4,"redis_errors_total":0,"redis_operation_p50_seconds":0.000482,"redis_operation_p95_seconds":0.000901,"redis_operation_p99_seconds":0.00133,"redis_operation_seconds_sum":0.244499,"redis_operations_total":4950,"redis_pool_capacity":4,"redis_pool_in_use":0,"redis_pool_timeouts_total":0,"redis_pool_wait_p50_seconds":2e-06,"redis_pool_wait_p95_seconds":0.000354,"redis_pool_wait_p99_seconds":0.000765,"redis_pool_wait_seconds_sum":0.02293,"redis_reconnects_total":4,"rpm_limited_total":0,"tpm_limited_total":0}
+8: Real Redis pool exhaustion, renewal/release contention and old leases: PASS
+8: REAL COMMIT-before-checkpoint crash: exit at rename boundary, replay duplicate, one audit/usage row, segment reclaimed: PASS
+1/1 Test #8: integration_round2 ...............   Passed   42.68 sec
+
+The following tests passed:
+	integration_round2
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+mysql     =  42.68 sec*proc (1 test)
+redis     =  42.68 sec*proc (1 test)
+round2    =  42.68 sec*proc (1 test)
+wal       =  42.68 sec*proc (1 test)
+
+Total Test time (real) =  42.68 sec

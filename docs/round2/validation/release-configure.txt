@@ -1,0 +1,3 @@
+-- Configuring done (2.7s)
+-- Generating done (0.0s)
+-- Build files have been written to: /tmp/modelgate-r2-release

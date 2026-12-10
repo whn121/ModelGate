@@ -1,0 +1,14 @@
+{
+  "acquire_script": {
+    "unchanged": true,
+    "sha256": "eda3d1e1d1fc36f32653c2d12783e34ca1a29966d5d3f4194939c241b676b9e4"
+  },
+  "release_script": {
+    "unchanged": true,
+    "sha256": "3bee62f41685e0d341a5dfce2b182fef65b66054fbcd3bb7ad355e8a5f8760b8"
+  },
+  "renew_script": {
+    "unchanged": true,
+    "sha256": "1b66b136069a6ec99bc3c682b7fb0a460d278539ccd34a8f48433efe81a2c097"
+  }
+}

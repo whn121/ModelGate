@@ -1,0 +1,67 @@
+Internal ctest changing into directory: /tmp/modelgate-r2-tsan
+Test project /tmp/modelgate-r2-tsan
+      Start  4: traffic
+      Start  6: wal_format
+ 1/15 Test  #6: wal_format .......................   Passed    0.25 sec
+      Start  5: persistence_queue
+ 2/15 Test  #5: persistence_queue ................   Passed    0.19 sec
+      Start  7: deadlines
+ 3/15 Test  #7: deadlines ........................   Passed    0.08 sec
+      Start  2: router
+ 4/15 Test  #2: router ...........................   Passed    0.03 sec
+      Start  3: config
+ 5/15 Test  #3: config ...........................   Passed    0.02 sec
+      Start  1: http_parser
+ 6/15 Test  #1: http_parser ......................   Passed    0.02 sec
+      Start  8: integration_round2
+ 7/15 Test  #4: traffic ..........................   Passed    1.34 sec
+      Start  9: integration_stream
+ 8/15 Test  #9: integration_stream ...............   Passed    1.43 sec
+      Start 10: integration_quota
+ 9/15 Test #10: integration_quota ................   Passed    1.79 sec
+      Start 11: integration_failover
+10/15 Test #11: integration_failover .............   Passed    1.50 sec
+      Start 12: integration_bind
+11/15 Test #12: integration_bind .................   Passed    0.27 sec
+      Start 13: integration_cli
+12/15 Test #13: integration_cli ..................   Passed    0.06 sec
+      Start 14: integration_faults
+13/15 Test #14: integration_faults ...............   Passed    6.70 sec
+      Start 15: integration_governance
+14/15 Test  #8: integration_round2 ...............***Failed   47.70 sec
+Socket-source failure quarantine, forged XFF ignored, valid keys usable on attacked source: PASS
+Saturated data workers: queued tasks expire/close promptly, no upstream calls; control pool stays live: PASS
+MySQL control-plane lock does not occupy data workers: PASS
+CONFIG_PROPAGATION_MS {"count": 8, "values": [105.10106400033692, 116.10015900077997, 100.05858999647899, 105.05825199652463, 118.20902500039665, 86.21681799559155, 53.86594000447076, 109.21463699924061], "max": 118.20902500039665}
+
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_round2.py", line 115, in <module>
+    if __name__=='__main__':main()
+                            ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_round2.py", line 96, in main
+    gate,a=proc.gate(cfg,'gate-a-recovered')
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/support.py", line 91, in gate
+    eventually(lambda: call(addr, '/healthz', 'GET')[0] == 200)
+  File "/home/whn/ModelGate/tests/support.py", line 36, in eventually
+    raise AssertionError(f'condition did not become true: {last}')
+AssertionError: condition did not become true: [Errno 111] Connection refused
+
+15/15 Test #15: integration_governance ...........   Passed   48.75 sec
+
+93% tests passed, 1 tests failed out of 15
+
+Label Time Summary:
+faults           =   6.70 sec*proc (1 test)
+load             =   6.70 sec*proc (1 test)
+multi_process    =  48.75 sec*proc (1 test)
+mysql            =  96.45 sec*proc (2 tests)
+redis            =  96.45 sec*proc (2 tests)
+round2           =  47.70 sec*proc (1 test)
+wal              =  47.70 sec*proc (1 test)
+
+Total Test time (real) =  61.84 sec
+
+The following tests FAILED:
+	  8 - integration_round2 (Failed)
+Errors while running CTest

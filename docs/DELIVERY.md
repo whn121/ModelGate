@@ -1,5 +1,7 @@
 # 最终交付
 
+> 以下保留第一轮交付记录。第二轮改变的并发、WAL、队列、配置同步和认证语义以 [第二轮文档](round2/README.md) 为准；第一轮原始验证输出继续保留。
+
 基线提交：`63137ae`（main），实施开始时工作区干净。源码、测试、配置、迁移、部署资源及本次实测证据一起提交；不重写历史、不含生产密钥。
 
 交付 ZIP：仓库 dist/ModelGate-final.zip，旁边提供 .zip.sha256。ZIP 根目录 ModelGate/，包含完整 Git 跟踪源码、配置、迁移、测试、文档，以及 bin/modelgate-linux-x86_64。二进制来自本次独立 clean Release 构建，动态库要求见 docs/validation/environment.txt；建议其他发行版自行 CMake 构建。

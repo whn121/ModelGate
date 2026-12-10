@@ -29,3 +29,13 @@ use dedicated ephemeral local services. Real inference acceptance uses the
 existing local llama.cpp and Qwen2.5-0.5B GGUF, separately from mock load tests.
 See docs/TEST_REPORT.md for verified results and explicit limitations. The
 archive's DELIVERY_MANIFEST.json records the exact final Git commit and changes.
+
+## 2026-12-10 second engineering round
+
+Starts from clean 26c7aff. Implementation 3a06bff retains the original Reactor,
+HTTP parser, request lifecycle and upstream/SSE mechanisms. Migration 092e2c5
+only increases config timestamp precision. New verification uses real local
+Redis/MySQL, two gateway processes and a separately marked real llama.cpp test;
+load generation is explicitly mock inference. See docs/round2/README.md for the
+current validation, WAL durability boundary and deployment limitations. Final
+archive manifest records all commits and per-file SHA-256 checksums.

@@ -1,0 +1,78 @@
+--- a/include/ModelGate/TrafficController.h
++++ b/include/ModelGate/TrafficController.h
+@@ -3,6 +3,7 @@
+ #include "RequestContext.h"
+ #include <hiredis/hiredis.h>
+ #include <map>
++#include <deque>
+ #include <memory>
+ #include <mutex>
+ #include <unordered_map>
+@@ -30,6 +31,8 @@
+   private:
+     redisReply *Command(const std::vector<std::string> &);
+     bool Connect();
++    std::deque<double> operation_samples_,lock_samples_;
++    long long operation_us_=0,operation_count_=0,lock_wait_us_=0;
+     ModelGateConfig config_;
+     mutable std::mutex mutex_;
+     redisContext *redis_ = nullptr;
+--- a/src/ModelGate/TrafficController.cpp
++++ b/src/ModelGate/TrafficController.cpp
+@@ -84,6 +84,9 @@
+ }
+ redisReply *TrafficController::Command(const std::vector<std::string> &args)
+ {
++    auto started=std::chrono::steady_clock::now();
++    struct Timing {std::function<void()> done;~Timing(){done();}} timing{[&]{auto us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();operation_us_+=us;++operation_count_;operation_samples_.push_back(us);if(operation_samples_.size()>4096)operation_samples_.pop_front();}};
++
+     if (!Connect())
+     {
+         ++redis_errors_;
+@@ -117,7 +120,9 @@
+                                 long long budget, std::shared_ptr<Lease> &out, std::string &error,
+                                 Limits global)
+ {
++    auto waiting=std::chrono::steady_clock::now();
+     std::lock_guard<std::mutex> g(mutex_);
++    auto wait_us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-waiting).count();lock_wait_us_+=wait_us;lock_samples_.push_back(wait_us);if(lock_samples_.size()>4096)lock_samples_.pop_front();
+     auto l = std::make_shared<Lease>();
+     l->id = ctx->request_id;
+     l->budget = budget;
+@@ -219,7 +224,9 @@
+ {
+     if (!l)
+         return;
++    auto waiting=std::chrono::steady_clock::now();
+     std::lock_guard<std::mutex> g(mutex_);
++    auto wait_us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-waiting).count();lock_wait_us_+=wait_us;lock_samples_.push_back(wait_us);if(lock_samples_.size()>4096)lock_samples_.pop_front();
+     if (l->released)
+         return;
+     l->released = true;
+@@ -249,7 +256,9 @@
+ }
+ void TrafficController::Renew()
+ {
++    auto waiting=std::chrono::steady_clock::now();
+     std::lock_guard<std::mutex> g(mutex_);
++    auto wait_us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-waiting).count();lock_wait_us_+=wait_us;lock_samples_.push_back(wait_us);if(lock_samples_.size()>4096)lock_samples_.pop_front();
+     for (const auto &entry : leases_)
+     {
+         const auto &l = entry.second;
+@@ -277,11 +286,15 @@
+ nlohmann::json TrafficController::Stats() const
+ {
+     std::lock_guard<std::mutex> g(mutex_);
+-    return {{"redis_errors_total", redis_errors_},
++    nlohmann::json j={{"redis_errors_total", redis_errors_},
+             {"active_leases", leases_.size()},
+             {"rpm_limited_total", rpm_limited_},
+             {"tpm_limited_total", tpm_limited_},
+             {"concurrency_limited_total", concurrency_limited_},
+             {"distributed", config_.redis.enabled}};
++    j["redis_operation_seconds_sum"]=operation_us_/1e6;j["redis_operations_total"]=operation_count_;j["redis_serialization_wait_seconds_sum"]=lock_wait_us_/1e6;
++    for(bool lock:{true,false}){const auto& samples=lock?lock_samples_:operation_samples_;std::vector<double> v(samples.begin(),samples.end());std::sort(v.begin(),v.end());for(int p:{50,95,99})j[std::string(lock?"redis_serialization_wait_p":"redis_operation_p")+std::to_string(p)+"_seconds"]=v.empty()?0:v[(v.size()-1)*p/100]/1e6;}
++    return j;
++
+ }
+ } // namespace modelgate

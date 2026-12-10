@@ -1,0 +1,40 @@
+Internal ctest changing into directory: /tmp/modelgate-round2-baseline-build
+Test project /tmp/modelgate-round2-baseline-build
+      Start  1: http_parser
+ 1/13 Test  #1: http_parser ......................   Passed    0.00 sec
+      Start  2: router
+ 2/13 Test  #2: router ...........................   Passed    0.01 sec
+      Start  3: config
+ 3/13 Test  #3: config ...........................   Passed    0.00 sec
+      Start  4: traffic
+ 4/13 Test  #4: traffic ..........................   Passed    1.31 sec
+      Start  5: persistence_queue
+ 5/13 Test  #5: persistence_queue ................   Passed    0.11 sec
+      Start  6: integration_stream
+ 6/13 Test  #6: integration_stream ...............   Passed    1.41 sec
+      Start  7: integration_quota
+ 7/13 Test  #7: integration_quota ................   Passed    1.77 sec
+      Start  8: integration_failover
+ 8/13 Test  #8: integration_failover .............   Passed    1.46 sec
+      Start  9: integration_bind
+ 9/13 Test  #9: integration_bind .................   Passed    0.26 sec
+      Start 10: integration_cli
+10/13 Test #10: integration_cli ..................   Passed    0.04 sec
+      Start 11: integration_faults
+11/13 Test #11: integration_faults ...............   Passed    7.31 sec
+      Start 12: integration_governance
+12/13 Test #12: integration_governance ...........   Passed   31.51 sec
+      Start 13: real_model
+13/13 Test #13: real_model .......................   Passed    1.88 sec
+
+100% tests passed, 0 tests failed out of 13
+
+Label Time Summary:
+faults           =   7.31 sec*proc (1 test)
+load             =   7.31 sec*proc (1 test)
+multi_process    =  31.51 sec*proc (1 test)
+mysql            =  31.51 sec*proc (1 test)
+real_model       =   1.88 sec*proc (1 test)
+redis            =  31.51 sec*proc (1 test)
+
+Total Test time (real) =  47.09 sec

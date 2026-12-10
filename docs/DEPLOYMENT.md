@@ -1,5 +1,7 @@
 # 本地运行和部署
 
+> 以下保留第一轮部署记录。第二轮改变的并发、WAL、队列、配置同步和认证语义以 [第二轮文档](round2/README.md) 为准；第一轮原始验证输出继续保留。
+
 ## 原生依赖
 
 Linux，C++17，CMake >=3.18，pthread，libcurl >=7.85，nlohmann/json，OpenSSL，hiredis，MySQL 8 C 客户端库。完整测试还需要 Python 3、redis-server/redis-cli、mysqld/mysql。不需要 Python 第三方依赖。格式化工具只在开发时使用，不属于运行依赖。

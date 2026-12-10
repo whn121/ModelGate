@@ -1,0 +1,38 @@
+Internal ctest changing into directory: /tmp/modelgate-r2-release
+UpdateCTestConfiguration  from :/tmp/modelgate-r2-release/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/tmp/modelgate-r2-release/DartConfiguration.tcl
+Test project /tmp/modelgate-r2-release
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 8
+    Start 8: integration_round2
+
+8: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-r2-release/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_round2.py"
+8: Working Directory: /tmp/modelgate-r2-release
+8: Test timeout computed to be: 180
+8: Socket-source failure quarantine, forged XFF ignored, valid keys usable on attacked source: PASS
+8: Saturated data workers: queued tasks expire/close promptly, no upstream calls; control pool stays live: PASS
+8: MySQL control-plane lock does not occupy data workers: PASS
+8: CONFIG_PROPAGATION_MS {"count": 8, "values": [46.808019003947265, 261.40196900087176, 80.62475600308971, 117.78041700017639, 79.35892199748196, 81.74630400026217, 110.97246099961922, 119.94993000553222], "max": 261.40196900087176}
+8: B-only MySQL account outage: stale old snapshot survives; A publishes; B unlock reconnects/converges: PASS
+8: REAL WAL: confirmed fdatasync -> MySQL down -> SIGKILL -> scan/replay -> one audit and usage row -> restart idempotency: PASS
+8: MySQL recovery: stale flag clears and second instance converges to later config: PASS
+8: Real Redis pool exhaustion, renewal/release contention and old leases: PASS
+1/1 Test #8: integration_round2 ...............   Passed   38.26 sec
+
+The following tests passed:
+	integration_round2
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+mysql     =  38.26 sec*proc (1 test)
+redis     =  38.26 sec*proc (1 test)
+round2    =  38.26 sec*proc (1 test)
+wal       =  38.26 sec*proc (1 test)
+
+Total Test time (real) =  38.26 sec

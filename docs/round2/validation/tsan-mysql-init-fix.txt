@@ -1,0 +1,37 @@
+Internal ctest changing into directory: /tmp/modelgate-r2-tsan
+UpdateCTestConfiguration  from :/tmp/modelgate-r2-tsan/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/tmp/modelgate-r2-tsan/DartConfiguration.tcl
+Test project /tmp/modelgate-r2-tsan
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 8
+    Start 8: integration_round2
+
+8: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-r2-tsan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_round2.py"
+8: Working Directory: /tmp/modelgate-r2-tsan
+8: Test timeout computed to be: 180
+8: Socket-source failure quarantine, forged XFF ignored, valid keys usable on attacked source: PASS
+8: Saturated data workers: queued tasks expire/close promptly, no upstream calls; control pool stays live: PASS
+8: MySQL control-plane lock does not occupy data workers: PASS
+8: CONFIG_PROPAGATION_MS {"count": 8, "values": [133.89177699718857, 97.93442899535876, 95.97073199984152, 129.2173109977739, 88.68980099941837, 91.56874500331469, 87.08815400314052, 121.30891899869312], "max": 133.89177699718857}
+8: REAL WAL: confirmed fdatasync -> MySQL down -> SIGKILL -> scan/replay -> one audit and usage row -> restart idempotency: PASS
+8: MySQL recovery: stale flag clears and second instance converges to later config: PASS
+8: Real Redis pool exhaustion, renewal/release contention and old leases: PASS
+1/1 Test #8: integration_round2 ...............   Passed   32.06 sec
+
+The following tests passed:
+	integration_round2
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+mysql     =  32.06 sec*proc (1 test)
+redis     =  32.06 sec*proc (1 test)
+round2    =  32.06 sec*proc (1 test)
+wal       =  32.06 sec*proc (1 test)
+
+Total Test time (real) =  32.06 sec
