@@ -1,88 +1,135 @@
 #include "UpstreamRegistry.h"
-
 #include <algorithm>
-
 namespace modelgate
 {
-    UpstreamRegistry::UpstreamRegistry(std::vector<UpstreamConfig> upstreams)
+UpstreamRegistry::UpstreamRegistry(std::vector<UpstreamConfig> u, int f, int ms, int p)
+    : failure_limit_(f), open_ms_(ms), probes_(p)
+{
+    for (auto &v : u)
     {
-        for (auto& u : upstreams)
-            upstreams_.push_back(Entry{std::move(u), true});
-    }
-
-    std::optional<UpstreamConfig> UpstreamRegistry::Pick(
-        const std::string& model,
-        const std::vector<std::string>& exclude)
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        std::vector<std::size_t> candidates;
-        for (std::size_t i = 0; i < upstreams_.size(); ++i)
-        {
-            const auto& e = upstreams_[i];
-            if (!e.config.enabled || !e.healthy || e.config.model != model) continue;
-            if (std::find(exclude.begin(), exclude.end(), e.config.name) != exclude.end()) continue;
-            candidates.push_back(i);
-        }
-        if (candidates.empty()) return std::nullopt;
-        const std::size_t chosen = candidates[round_robin_ % candidates.size()];
-        ++round_robin_;
-        return upstreams_[chosen].config;
-    }
-
-    bool UpstreamRegistry::HasModel(const std::string& model) const
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& e : upstreams_)
-            if (e.config.enabled && e.config.model == model) return true;
-        return false;
-    }
-
-    std::vector<UpstreamConfig> UpstreamRegistry::All() const
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        std::vector<UpstreamConfig> out;
-        for (const auto& e : upstreams_) out.push_back(e.config);
-        return out;
-    }
-
-    std::vector<std::string> UpstreamRegistry::Models() const
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        std::vector<std::string> models;
-        for (const auto& e : upstreams_)
-        {
-            if (!e.config.enabled) continue;
-            if (std::find(models.begin(), models.end(), e.config.model) == models.end())
-                models.push_back(e.config.model);
-        }
-        return models;
-    }
-
-    std::size_t UpstreamRegistry::Size() const
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return upstreams_.size();
-    }
-
-    std::size_t UpstreamRegistry::HealthyCount() const
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        std::size_t n = 0;
-        for (const auto& e : upstreams_)
-            if (e.config.enabled && e.healthy) ++n;
-        return n;
-    }
-
-    void UpstreamRegistry::MarkHealthy(const std::string& name, bool healthy)
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& e : upstreams_)
-        {
-            if (e.config.name == name)
-            {
-                e.healthy = healthy;
-                return;
-            }
-        }
+        Entry e;
+        e.config = std::move(v);
+        upstreams_.push_back(std::move(e));
     }
 }
+std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
+                                                     const std::vector<std::string> &exclude)
+{
+    std::lock_guard<std::mutex> g(mutex_);
+    std::vector<size_t> c;
+    const auto now = std::chrono::steady_clock::now();
+    for (size_t i = 0; i < upstreams_.size(); ++i)
+    {
+        auto &e = upstreams_[i];
+        if (!e.config.enabled || !e.healthy || e.config.model != model ||
+            std::find(exclude.begin(), exclude.end(), e.config.name) != exclude.end())
+            continue;
+        if (e.circuit == Entry::OPEN)
+        {
+            if (now - e.opened < std::chrono::milliseconds(open_ms_))
+                continue;
+            e.circuit = Entry::HALF_OPEN;
+            e.half_active = 0;
+        }
+        if (e.circuit == Entry::HALF_OPEN && e.half_active >= probes_)
+            continue;
+        c.push_back(i);
+    }
+    if (c.empty())
+        return std::nullopt;
+    auto &chosen = upstreams_[c[round_robin_++ % c.size()]];
+    if (chosen.circuit == Entry::HALF_OPEN)
+        ++chosen.half_active;
+    auto config = chosen.config;
+    config.circuit_epoch = chosen.epoch;
+    return config;
+}
+bool UpstreamRegistry::HasModel(const std::string &m) const
+{
+    std::lock_guard<std::mutex> g(mutex_);
+    for (const auto &e : upstreams_)
+        if (e.config.enabled && e.config.model == m)
+            return true;
+    return false;
+}
+std::vector<UpstreamConfig> UpstreamRegistry::All() const
+{
+    std::lock_guard<std::mutex> g(mutex_);
+    std::vector<UpstreamConfig> r;
+    for (const auto &e : upstreams_)
+        r.push_back(e.config);
+    return r;
+}
+std::vector<std::string> UpstreamRegistry::Models() const
+{
+    std::lock_guard<std::mutex> g(mutex_);
+    std::vector<std::string> r;
+    for (const auto &e : upstreams_)
+        if (e.config.enabled && std::find(r.begin(), r.end(), e.config.model) == r.end())
+            r.push_back(e.config.model);
+    return r;
+}
+size_t UpstreamRegistry::Size() const
+{
+    std::lock_guard<std::mutex> g(mutex_);
+    return upstreams_.size();
+}
+size_t UpstreamRegistry::HealthyCount() const
+{
+    std::lock_guard<std::mutex> g(mutex_);
+    size_t n = 0;
+    for (const auto &e : upstreams_)
+        if (e.config.enabled && e.healthy && e.circuit != Entry::OPEN)
+            ++n;
+    return n;
+}
+void UpstreamRegistry::MarkHealthy(const std::string &name, bool ok)
+{
+    std::lock_guard<std::mutex> g(mutex_);
+    for (auto &e : upstreams_)
+        if (e.config.name == name)
+            e.healthy = ok;
+}
+void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_t epoch)
+{
+    std::lock_guard<std::mutex> g(mutex_);
+    for (auto &e : upstreams_)
+        if (e.config.name == name)
+        {
+            if (epoch != e.epoch)
+                return;
+            if (e.half_active > 0)
+                --e.half_active;
+            if (failed)
+            {
+                if (++e.failures >= failure_limit_ || e.circuit == Entry::HALF_OPEN)
+                {
+                    e.circuit = Entry::OPEN;
+                    ++e.epoch;
+                    e.opened = std::chrono::steady_clock::now();
+                }
+            }
+            else if (e.circuit != Entry::OPEN)
+            {
+                e.failures = 0;
+                e.circuit = Entry::CLOSED;
+            }
+        }
+}
+nlohmann::json UpstreamRegistry::Status() const
+{
+    std::lock_guard<std::mutex> g(mutex_);
+    auto a = nlohmann::json::array();
+    for (const auto &e : upstreams_)
+        a.push_back({{"name", e.config.name},
+                     {"model", e.config.model},
+                     {"enabled", e.config.enabled},
+                     {"healthy", e.healthy},
+                     {"circuit", e.circuit == Entry::CLOSED ? "CLOSED"
+                                 : e.circuit == Entry::OPEN ? "OPEN"
+                                                            : "HALF_OPEN"},
+                     {"failures", e.failures},
+                     {"half_open_active", e.half_active}});
+    return a;
+}
+} // namespace modelgate

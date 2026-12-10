@@ -10,22 +10,46 @@ struct HttpResponse
     std::string body;
     std::vector<std::pair<std::string, std::string>> headers;
 
-    static const char* reason(int code)
+    static const char *reason(int code)
     {
         switch (code)
         {
-            case 200: return "OK";
-            case 201: return "Created";
-            case 400: return "Bad Request";
-            case 404: return "Not Found";
-            case 405: return "Method Not Allowed";
-            case 413: return "Payload Too Large";
-            case 429: return "Too Many Requests";
-            case 500: return "Internal Server Error";
-            case 501: return "Not Implemented";
-            case 502: return "Bad Gateway";
-            case 503: return "Service Unavailable";
-            default: return "Error";
+        case 200:
+            return "OK";
+        case 201:
+            return "Created";
+        case 401:
+            return "Unauthorized";
+        case 403:
+            return "Forbidden";
+        case 409:
+            return "Conflict";
+        case 428:
+            return "Precondition Required";
+        case 499:
+            return "Client Closed Request";
+        case 504:
+            return "Gateway Timeout";
+        case 400:
+            return "Bad Request";
+        case 404:
+            return "Not Found";
+        case 405:
+            return "Method Not Allowed";
+        case 413:
+            return "Payload Too Large";
+        case 429:
+            return "Too Many Requests";
+        case 500:
+            return "Internal Server Error";
+        case 501:
+            return "Not Implemented";
+        case 502:
+            return "Bad Gateway";
+        case 503:
+            return "Service Unavailable";
+        default:
+            return "Error";
         }
     }
 
@@ -37,7 +61,7 @@ struct HttpResponse
         out += "Content-Type: " + content_type + "\r\n";
         out += "Content-Length: " + std::to_string(body.size()) + "\r\n";
         out += "Connection: close\r\n";
-        for (const auto& h : headers)
+        for (const auto &h : headers)
             out += h.first + ": " + h.second + "\r\n";
         out += "\r\n";
         out += body;

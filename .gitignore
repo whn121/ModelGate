@@ -28,3 +28,6 @@ __pycache__/
 .vscode/
 .idea/
 .DS_Store
+
+# delivery artifacts
+/dist/

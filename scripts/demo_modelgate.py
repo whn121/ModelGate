@@ -87,7 +87,7 @@ def main():
             cfg = {
                 "listen": {"host": "127.0.0.1", "port": gate_port, "io_threads": 2,
                            "work_threads": 4, "health_interval_ms": 500},
-                "upstreams": [
+                "auth": {"enabled": False}, "upstreams": [
                     {"name": "test-a-1", "model": "local-model-a",
                      "base_url": f"http://127.0.0.1:{ports[0]}/v1",
                      "timeout_ms": 5000, "enabled": True},

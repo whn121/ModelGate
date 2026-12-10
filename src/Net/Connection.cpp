@@ -40,11 +40,13 @@ void Connection::read()
     char extrabuf[EXTRA_BUF_SIZE] = {};
 
     bool protocol_error = false;
+    std::size_t turn_bytes=0;
 
     // 循环读到 EAGAIN：一次事件把内核缓冲区取干净，减少 epoll 唤醒次数。
     // 但每读一段就立刻解析，所以恶意 body_len 不会在解析前把输入缓冲撑大。
     while (true)
     {
+        if(turn_bytes>=256*1024)break; // LT epoll will reschedule; do not starve other fds.
         // 保证 Buffer 至少有一些可写空间
         size_t writable = inBuffer_.writableBytes();
         if (writable == 0) {
@@ -63,6 +65,7 @@ void Connection::read()
         if (n > 0)
         {
             const size_t bytes = static_cast<size_t>(n);
+            turn_bytes+=bytes;
 
             if (bytes <= writable)
             {
@@ -92,6 +95,7 @@ void Connection::read()
             peerReadClosed_ = true;
 
             // 停止读事件关注, 避免半关闭后反复触发读事件
+            outputCv_.notify_all();
             channel_->disableReading();
             loop_->updateChannelEvent(channel_.get(), channel_->getEvents());
             break;
@@ -120,6 +124,7 @@ void Connection::read()
 // 返回 false 表示连接已进入关闭流程（协议错误），调用方应停止继续读。
 bool Connection::drainFrames()
 {
+    if(requestDispatched_) { inBuffer_.moveReadPtr(inBuffer_.getreadable()); return true; }
     while (true)
     {
         ParseResult res = protocol_->parse(inBuffer_);
@@ -132,6 +137,7 @@ bool Connection::drainFrames()
                 return false;
             }
 
+            requestDispatched_ = true;
             // 解析成功，封装任务投递给业务线程池
             Task task;
             task.message_ = protocol_->getMessage();  // 取出解析好的请求消息
@@ -165,7 +171,8 @@ bool Connection::drainFrames()
 
             enqueueTask(std::move(task));
             protocol_->reset();  // 重置协议状态，准备解析下一个请求
-            continue;
+            inBuffer_.moveReadPtr(inBuffer_.getreadable());
+            return true;
         }
 
         if (res == ParseResult::ERROR)
@@ -176,6 +183,8 @@ bool Connection::drainFrames()
             {
                 sendResponse(errResp.value());   // 发送错误响应给客户端
                 protocol_->reset();
+                requestDispatched_ = true;
+                finishResponse();
             }
             else
             {
@@ -215,7 +224,9 @@ void Connection::write()
         ssize_t n = send(afd_, outBuffer_.peek(), outBuffer_.getreadable(), MSG_NOSIGNAL);
         if (n > 0)
         {
-            outBuffer_.moveReadPtr(n);   // 发送成功，移动读指针
+            outBuffer_.moveReadPtr(n);
+            { std::lock_guard<std::mutex> lock(outputMutex_); outstandingBytes_.fetch_sub(static_cast<std::size_t>(n)); }
+            outputCv_.notify_all();   // 发送成功，移动读指针
 
             updateActiveTime();
 
@@ -284,42 +295,44 @@ void Connection::sendResponse(const std::any& response)
 }
 
 // 发送已编码的字节：任意线程可调，入队/flush 投递到 IO 线程执行
-void Connection::sendRaw(std::string data)
+bool Connection::sendRaw(std::string data)
 {
-    if (data.empty()) return;
-    if (!isConnected()) return;
-
-    // 回调已经提交, 但可能尚未被 EventLoop 执行；
-    // 先计数, 避免 EOF 收尾误认为没有待发送工作
-    pendingSendCallbacks_.fetch_add(1, std::memory_order_relaxed);
-
-    // runInLoop 的参数构造(lambda 移动 data)和 task_queue_.emplace_back
-    // 都可能抛 bad_alloc。任何一步抛异常都要把计数还回去，
-    // 否则 maybeFinishAfterPeerEof 会永远被这个计数挡住
-    try
-    {
-        std::weak_ptr<Connection> weakself = shared_from_this();
-
-        const bool accepted = loop_->runInLoop([weakself, data = std::move(data)]() mutable
+    // Reserve capacity before capturing bytes in EventLoop callbacks. Includes all stages
+    // through successful send(2); workers wait while IO keeps draining the socket.
+    for(std::size_t pos=0;pos<data.size();) {
+        const std::size_t n=std::min<std::size_t>(16384,data.size()-pos);
         {
-            auto self = weakself.lock();
-            if (!self) return;
-
-            self->pendingSendCallbacks_.fetch_sub(1, std::memory_order_acq_rel);
-            self->enqueueEncoded(std::move(data));
-        });
-
-        if (!accepted)
-        {
-            // loop 已停止，回调不会执行，计数必须在这里还回去
-            pendingSendCallbacks_.fetch_sub(1, std::memory_order_acq_rel);
+            std::unique_lock<std::mutex> lock(outputMutex_);
+            const bool pressured=outstandingBytes_.load()+n>outputHigh_;
+            auto ready=[&]{return !requestAlive() || (pressured ? outstandingBytes_.load()<=outputHigh_/2 : outstandingBytes_.load()+n<=outputHigh_);};
+            if(loop_->isInLoopThread()) {
+                if(!ready()) { lock.unlock(); close(); return false; }
+            } else if(!outputCv_.wait_for(lock,std::chrono::milliseconds(outputTimeoutMs_),ready)) {
+                lock.unlock(); close(); return false;
+            }
+            if(!requestAlive())return false;
+            auto current=outstandingBytes_.fetch_add(n)+n;
+            auto peak=Metrics::conn_max_send_queue_bytes.load();
+            while(current>peak && !Metrics::conn_max_send_queue_bytes.compare_exchange_weak(peak,current)) {}
         }
+        pendingSendCallbacks_.fetch_add(1);
+        try {
+            std::weak_ptr<Connection> weak=shared_from_this();
+            const bool ok=loop_->runInLoop([weak,part=data.substr(pos,n)]() mutable {
+                if(auto self=weak.lock()) {
+                    self->pendingSendCallbacks_.fetch_sub(1);
+                    self->enqueueEncoded(std::move(part));
+                }
+            });
+            if(!ok){pendingSendCallbacks_.fetch_sub(1);outstandingBytes_.fetch_sub(n);outputCv_.notify_all();return false;}
+        }catch(...){pendingSendCallbacks_.fetch_sub(1);outstandingBytes_.fetch_sub(n);outputCv_.notify_all();throw;}
+        pos+=n;
     }
-    catch (...)
-    {
-        pendingSendCallbacks_.fetch_sub(1, std::memory_order_acq_rel);
-        throw;
-    }
+    return isConnected();
+}
+void Connection::finishResponse() {
+    std::weak_ptr<Connection> weak=shared_from_this();
+    loop_->runInLoop([weak]{if(auto self=weak.lock()){self->responseFinished_=true; self->maybeFinishAfterPeerEof();}});
 }
 
 // 在 IO 线程里：把字节放进发送队列 → flush → 检查 EOF 收尾
@@ -437,6 +450,7 @@ void Connection::handleClose()
         return;
     }
 
+    outputCv_.notify_all();
     LOG_INFO("handleClose: fd=" + std::to_string(afd_));
 
     // 优雅关闭写端：告诉对端我们不再发数据
@@ -501,11 +515,12 @@ void Connection::maybeFinishAfterPeerEof()
 {
     // 只处理对端发送方向已关闭、但连接尚未关闭的情况。
     // 本函数由所属 EventLoop 线程调用。
-    if (!peerReadClosed_ || state_ != State::Connected)
+    if ((!peerReadClosed_ && !responseFinished_) || state_ != State::Connected)
     {
         return;
     }
 
+    if(requestDispatched_ && !responseFinished_) return;
     // 条件一：没有正在执行或等待中的业务任务。
     bool tasksDrained = false;
 
@@ -597,6 +612,7 @@ void Connection::forceCloseOnLoopStop()
     // 强制进入Closing 若已经是closing/Closed, CAS失败, 继续走认领
     State expected = State::Connected;
     state_.compare_exchange_strong (expected, State::Closing);
+    outputCv_.notify_all();
 
     // 标记待最终关闭：即使之前从未调用过 close()，也要让 finalizeCloseIfPending 认领
     {

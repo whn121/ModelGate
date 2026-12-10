@@ -1,0 +1,50 @@
+{
+  "environment": {
+    "date": "2026-12-10",
+    "kernel": "6.6.114.1-microsoft-standard-WSL2",
+    "machine": "x86_64",
+    "cpu": "Intel Core i7-13650HX, 4 logical CPUs exposed to WSL2",
+    "compiler": "GCC 13.3.0",
+    "build": "Release, clean /tmp/modelgate-final-clean",
+    "concurrent_activity": "Final Release and sanitizer suites were running concurrently; short timings are not isolated capacity benchmarks."
+  },
+  "fault_load": {
+    "concurrency": 4,
+    "duration_sec": 0.1714,
+    "inference": "local Python mock, not real model",
+    "p50_ms": 3.275661998486612,
+    "p95_ms": 4.714886003057472,
+    "p99_ms": 5.490904994076118,
+    "qps": 1166.8,
+    "requests": 200,
+    "send_pending_peak_bytes": 31941,
+    "slow_client_peak_rss_delta_KiB": 152
+  },
+  "persistence_comparison": {
+    "plain": {
+      "requests": 200,
+      "concurrency": 4,
+      "duration_sec": 0.09304281199729303,
+      "qps": 2149.548102714466,
+      "p50_ms": 1.6601800016360357,
+      "p95_ms": 2.7953899989370257,
+      "p99_ms": 4.538645996944979
+    },
+    "redis_mysql_enabled": {
+      "requests": 200,
+      "concurrency": 4,
+      "duration_sec": 0.11041572699468816,
+      "qps": 1811.3361696166846,
+      "p50_ms": 1.9690530025400221,
+      "p95_ms": 3.412265003134962,
+      "p99_ms": 4.928966998704709
+    }
+  },
+  "sse_load": {
+    "requests": 16,
+    "concurrency": 8,
+    "chunks_per_request": 20,
+    "chunk_interval_ms": 80,
+    "duration_sec": 3.222295245002897
+  }
+}

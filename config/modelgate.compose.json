@@ -1,0 +1,84 @@
+{
+  "listen": {
+    "host": "0.0.0.0",
+    "port": 8080,
+    "io_threads": 2,
+    "work_threads": 4,
+    "stream_threads": 4,
+    "work_queue": 128,
+    "stream_queue": 32,
+    "queue_timeout_ms": 2000,
+    "health_interval_ms": 1000,
+    "rpm_limit": 0,
+    "tpm_limit": 0,
+    "max_concurrency": 32
+  },
+  "traffic": {
+    "request_timeout_ms": 60000,
+    "slow_client_timeout_ms": 5000,
+    "request_max_bytes": 1048576,
+    "response_max_bytes": 8388608,
+    "send_high_bytes": 262144,
+    "retry_http_errors": false,
+    "retry_attempts": 2,
+    "circuit_failures": 3,
+    "circuit_open_ms": 5000,
+    "half_open_probes": 1,
+    "agent_defaults": {
+      "rpm": 120,
+      "tpm": 0,
+      "concurrency": 4
+    }
+  },
+  "auth": {
+    "enabled": true,
+    "admin_key_env": "MODELGATE_ADMIN_KEY"
+  },
+  "agents": [],
+  "models": [
+    {
+      "name": "local-model-a",
+      "enabled": true
+    }
+  ],
+  "upstreams": [
+    {
+      "name": "demo-model",
+      "model": "local-model-a",
+      "base_url": "http://model:8081/v1",
+      "timeout_ms": 30000,
+      "enabled": true
+    }
+  ],
+  "redis": {
+    "enabled": true,
+    "host": "redis",
+    "port": 6379,
+    "db": 0,
+    "prefix": "modelgate",
+    "password_env": "",
+    "timeout_ms": 300,
+    "lease_ms": 10000,
+    "failure_policy": "deny"
+  },
+  "mysql": {
+    "enabled": true,
+    "host": "mysql",
+    "port": 3306,
+    "user": "modelgate",
+    "password_env": "MODELGATE_MYSQL_PASSWORD",
+    "database": "modelgate",
+    "socket": "",
+    "timeout_seconds": 2
+  },
+  "audit": {
+    "queue": 4096,
+    "batch": 64,
+    "retries": 3,
+    "shutdown_ms": 5000
+  },
+  "logging": {
+    "path": "/tmp/modelgate.log",
+    "level": "INFO"
+  }
+}

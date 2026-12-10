@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Integration checks for ModelGate quota behavior (TPM and concurrency)."""
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def start_gate(port, echo_port, tmp, **limits):
                     "rpm_limit": limits.get("rpm", 0),
                     "tpm_limit": limits.get("tpm", 0),
                     "max_concurrency": limits.get("max", 0)},
-        "upstreams": [{"name": "echo-a", "model": "local-model-a",
+        "auth": {"enabled": False}, "upstreams": [{"name": "echo-a", "model": "local-model-a",
                        "base_url": f"http://127.0.0.1:{echo_port}/v1",
                        "timeout_ms": 5000, "enabled": True}],
     }
@@ -103,23 +103,25 @@ def main():
     if not BIN.exists():
         raise SystemExit(f"missing binary: {BIN}")
     with tempfile.TemporaryDirectory() as tmp:
+        gate = echo = None
         try:
             echo_port, gate_port = free_port(), free_port()
             echo = start_echo(echo_port)
             gate = start_gate(gate_port, echo_port, tmp, tpm=1)
             status, body = post(gate_port, {"model": "local-model-a",
-                                            "messages": [{"role": "user", "content": "this is long enough"}]})
+                                            "modelgate_token_budget": 10, "messages": [{"role": "user", "content": "this is long enough"}]})
             assert status == 429 and "TPM_LIMIT" in body, (status, body)
             c = http.client.HTTPConnection("127.0.0.1", gate_port, timeout=2)
             c.request("GET", "/metrics")
             r = c.getresponse()
             metrics = r.read().decode()
             c.close()
-            assert "modelgate_rate_limited_total 1" in metrics, metrics
+            assert "modelgate_requests_limited_total 1" in metrics, metrics
             print("tpm_limit: PASS 429 + metric")
         finally:
             stop(gate, echo)
 
+        gate = echo = None
         try:
             echo_port, gate_port = free_port(), free_port()
             echo = start_echo(echo_port, "--chunks", "10", "--delay-ms", "150")
@@ -130,7 +132,7 @@ def main():
             def first():
                 c = http.client.HTTPConnection("127.0.0.1", gate_port, timeout=10)
                 c.request("POST", "/v1/chat/completions",
-                          body=json.dumps({"model": "local-model-a", "stream": True}),
+                          body=json.dumps({"model": "local-model-a", "messages": [], "stream": True}),
                           headers={"Content-Type": "application/json"})
                 r = c.getresponse()
                 assert r.status == 200

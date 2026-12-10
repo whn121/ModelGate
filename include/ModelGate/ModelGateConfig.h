@@ -1,33 +1,55 @@
 #pragma once
-
+#include <cstdint>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
-
 namespace modelgate
 {
-    struct UpstreamConfig
+struct Limits
+{
+    int rpm = 0, tpm = 0, concurrency = 0;
+};
+struct UpstreamConfig
+{
+    std::string name, model, base_url, api_key_env;
+    long timeout_ms = 60000;
+    bool enabled = true;
+    std::uint64_t circuit_epoch = 0;
+};
+struct ModelGateConfig
+{
+    std::string listen_host = "127.0.0.1";
+    int listen_port = 8080, io_threads = 2, work_threads = 4, stream_threads = 4;
+    int work_queue = 128, stream_queue = 32, queue_timeout_ms = 2000;
+    int health_interval_ms = 3000, rpm_limit = 0, tpm_limit = 0, max_concurrency = 0;
+    int request_timeout_ms = 60000, slow_client_timeout_ms = 5000;
+    std::size_t request_max_bytes = 1024 * 1024, response_max_bytes = 8 * 1024 * 1024,
+                send_high_bytes = 256 * 1024;
+    bool auth_enabled = true, retry_http_errors = false;
+    std::string log_path = "modelgate.log", log_level = "INFO";
+    std::string admin_key_env = "MODELGATE_ADMIN_KEY";
+    int retry_attempts = 2, circuit_failures = 3, circuit_open_ms = 5000, half_open_probes = 1;
+    Limits agent_defaults;
+    nlohmann::json agents = nlohmann::json::array(), models = nlohmann::json::array();
+    struct Redis
     {
-        std::string name;
-        std::string model;
-        std::string base_url;
-        std::string api_key_env;
-        long timeout_ms = 60000;
-        bool enabled = true;
-    };
-
-    struct ModelGateConfig
+        bool enabled = false;
+        std::string host = "127.0.0.1", password_env, prefix = "modelgate";
+        int port = 6379, db = 0, timeout_ms = 300, lease_ms = 10000;
+    } redis;
+    struct Mysql
     {
-        std::string listen_host = "127.0.0.1";
-        int listen_port = 8080;
-        int io_threads = 2;
-        int work_threads = 4;
-        int health_interval_ms = 3000;
-        int rpm_limit = 0;
-        int tpm_limit = 0;
-        int max_concurrency = 0;
-        std::vector<UpstreamConfig> upstreams;
-    };
-
-    bool LoadConfig(const std::string& path, ModelGateConfig& out, std::string& error);
-    bool ValidateConfig(const ModelGateConfig& cfg, std::string& error);
-}
+        bool enabled = false;
+        std::string host = "127.0.0.1", user = "modelgate", password_env = "MODELGATE_MYSQL_PASSWORD",
+                    database = "modelgate", socket;
+        int port = 3306, timeout_seconds = 2;
+    } mysql;
+    int audit_queue = 4096, audit_batch = 64, audit_retries = 3, audit_shutdown_ms = 5000;
+    std::vector<UpstreamConfig> upstreams;
+};
+bool LoadConfig(const std::string &, ModelGateConfig &, std::string &);
+bool ParseConfig(const nlohmann::json &, ModelGateConfig &, std::string &);
+bool ValidateConfig(const ModelGateConfig &, std::string &);
+nlohmann::json ConfigJson(const ModelGateConfig &);
+Limits ReadLimits(const nlohmann::json &, Limits defaults = {});
+} // namespace modelgate

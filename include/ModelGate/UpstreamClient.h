@@ -1,39 +1,33 @@
 #pragma once
-
 #include "ModelGateConfig.h"
-
+#include "RequestContext.h"
 #include <functional>
-#include <string>
-
+#include <memory>
 namespace modelgate
 {
-    struct UpstreamResponse
-    {
-        bool transport_ok = false;
-        int status = 0;
-        std::string body;
-        std::string error;
-    };
-
-    struct StreamResult
-    {
-        bool ok = false;          // 2xx and streamed
-        bool headers_sent = false;
-        bool body_sent = false;
-        int status = 0;
-        std::string error;
-        std::string body;         // only for non-2xx/error responses
-    };
-
-    class UpstreamClient
-    {
-    public:
-        static UpstreamResponse Complete(const UpstreamConfig& upstream, const std::string& body);
-        static bool Probe(const UpstreamConfig& upstream, int timeout_ms = 2000);
-
-        using HeaderSink = std::function<bool(int status, const std::string& content_type)>;
-        using DataSink = std::function<bool(const char* data, std::size_t size)>;
-        static StreamResult Stream(const UpstreamConfig& upstream, const std::string& body,
-                                   const HeaderSink& on_headers, const DataSink& on_data);
-    };
-}
+struct UpstreamResponse
+{
+    bool transport_ok = false, safe_retry = false;
+    int status = 0;
+    std::string body, error, retry_after;
+};
+struct StreamResult
+{
+    bool ok = false, headers_sent = false, body_sent = false, safe_retry = false;
+    int status = 0;
+    std::string error, body, retry_after;
+};
+class UpstreamClient
+{
+  public:
+    static UpstreamResponse Complete(const UpstreamConfig &, const std::string &,
+                                     const std::shared_ptr<RequestContext> & = {},
+                                     std::size_t max_bytes = 8 * 1024 * 1024);
+    static bool Probe(const UpstreamConfig &, int timeout_ms = 2000);
+    using HeaderSink = std::function<bool(int, const std::string &)>;
+    using DataSink = std::function<bool(const char *, std::size_t)>;
+    static StreamResult Stream(const UpstreamConfig &, const std::string &, const HeaderSink &,
+                               const DataSink &, const std::shared_ptr<RequestContext> & = {},
+                               std::size_t max_bytes = 8 * 1024 * 1024);
+};
+} // namespace modelgate

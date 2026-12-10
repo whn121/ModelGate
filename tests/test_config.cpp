@@ -102,5 +102,11 @@ int main()
         assert(error == "INVALID_UPSTREAM_URL");
         std::remove(path.c_str());
     }
+    for(const auto& value : {"1.5", "4294967298", "\"2\""}) {
+        auto body=std::string(kGood);auto pos=body.find("\"io_threads\":2");
+        body.replace(pos,std::string("\"io_threads\":2").size(),std::string("\"io_threads\":")+value);
+        modelgate::ModelGateConfig cfg;auto path=write_config("narrowing",body);
+        assert(!load(path,cfg,error));std::remove(path.c_str());
+    }
     return 0;
 }

@@ -44,7 +44,7 @@ namespace
 
 Server::Server()
     : iopool_(Config::instance().io_threads),
-    workpool_(Config::instance().work_threads) {}
+    workpool_(Config::instance().work_threads,Config::instance().work_queue) {}
 
 Server::~Server()
 {
@@ -128,8 +128,12 @@ void Server::stop()
     // 3. 释放监听socket
     listen_socket_.close();
 
+    // Cancel connections before joining workers so stalled curl and backpressure can stop.
+    iopool_.closeAllConnections();
+    if(shutdownHandler_) shutdownHandler_();
     // 4.排空已提交的业务任务
     workpool_.stop();
+    if(drainHandler_) drainHandler_();
 
     // 4.5 主 EventLoop 已在 start() 返回前被 SignalHandler 停止，
     // onTaskComplete 里的 runInLoop 全部失败。此时 workpool_ 已排空，

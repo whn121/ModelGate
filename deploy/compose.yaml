@@ -1,0 +1,47 @@
+# Local demonstration: real Redis/MySQL, explicitly mock inference. No secrets in this file.
+services:
+  redis:
+    image: redis:7-alpine
+    command: [redis-server, --appendonly, 'yes']
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      timeout: 1s
+      retries: 30
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MODELGATE_MYSQL_ROOT_PASSWORD:?Set MODELGATE_MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: modelgate
+      MYSQL_USER: modelgate
+      MYSQL_PASSWORD: ${MODELGATE_MYSQL_PASSWORD:?Set MODELGATE_MYSQL_PASSWORD}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ../migrations/001_modelgate.sql:/docker-entrypoint-initdb.d/001_modelgate.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h 127.0.0.1 -u modelgate modelgate -N -e "SELECT version FROM schema_migrations"']
+      interval: 2s
+      timeout: 2s
+      retries: 60
+  model:
+    image: python:3.12-slim
+    command: [python, /mock/echo_upstream.py, --host, 0.0.0.0, --port, '8081']
+    volumes: [../scripts/echo_upstream.py:/mock/echo_upstream.py:ro]
+  modelgate:
+    build: ..
+    ports: ['127.0.0.1:8080:8080']
+    environment:
+      MODELGATE_ADMIN_KEY: ${MODELGATE_ADMIN_KEY:?Set MODELGATE_ADMIN_KEY (24+ chars)}
+      MODELGATE_MYSQL_PASSWORD: ${MODELGATE_MYSQL_PASSWORD:?Set MODELGATE_MYSQL_PASSWORD}
+    volumes: [../config/modelgate.compose.json:/etc/modelgate/modelgate.json:ro]
+    read_only: true
+    tmpfs: [/tmp:size=64m,mode=1777]
+    stop_grace_period: 20s
+    depends_on:
+      redis: {condition: service_healthy}
+      mysql: {condition: service_healthy}
+      model: {condition: service_started}
+volumes:
+  redis-data:
+  mysql-data:

@@ -9,6 +9,7 @@
 #include "ThreadPool/Task.h"
 #include "Protocol/Protocol.h"      // 只依赖抽象协议, 不依赖 HTTP
 #include <mutex>
+#include <condition_variable>
 #include <chrono>
 #include <queue>
 #include <atomic>
@@ -35,7 +36,10 @@ public:
     // 发送**已编码**的字节。线程安全，可在任意线程调用（业务线程/engine 线程）。
     // 设计意图：把序列化留在业务线程，IO 线程只做字节搬运与 flush，
     // 避免大响应包在 IO 线程上做 encode 阻塞 epoll。
-    void sendRaw(std::string data);
+    bool sendRaw(std::string data);
+    void finishResponse();
+    bool requestAlive() const { return isConnected() && !peerReadClosed_.load(); }
+    void configureOutput(std::size_t high, int timeout_ms) { outputHigh_=high; outputTimeoutMs_=timeout_ms; }
 
     Channel* getChannel();                                // 返回内部的 Channel 指针
     void setcloseCallback(std::function<void(int)> close);// 设置连接关闭回调
@@ -109,7 +113,13 @@ private:
 
     // 对端已经关闭发送方向, 但本端可能仍需处理已收到的请求并发送响应。
     // 该变量只由所属 EventLoop 线程读写。
-    bool peerReadClosed_ = false;
+    std::atomic<bool> peerReadClosed_{false};
+    bool requestDispatched_ = false, responseFinished_ = false;
+    std::mutex outputMutex_;
+    std::condition_variable outputCv_;
+    std::atomic<std::size_t> outstandingBytes_{0};
+    std::size_t outputHigh_=256*1024;
+    int outputTimeoutMs_=5000;
     bool idleTimeoutEnabled_ = true;
 
     // 已投递但尚未执行的发送回调数量。配合上面,防止任务刚投递到eventloop就关闭,然后看task没任务直接退出

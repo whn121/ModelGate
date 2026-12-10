@@ -45,7 +45,7 @@ def write_config(tmp, host, port, upstream_port):
     cfg = {
         "listen": {"host": host, "port": port, "io_threads": 1,
                    "work_threads": 2, "health_interval_ms": 500},
-        "upstreams": [{"name": "u", "model": "m",
+        "auth": {"enabled": False}, "upstreams": [{"name": "u", "model": "m",
                        "base_url": f"http://127.0.0.1:{upstream_port}/v1",
                        "timeout_ms": 1000}],
     }

@@ -20,3 +20,12 @@ ModelGate 新增/重写：
 - EchoNet 是作者自己的代码，不是第三方依赖；
 - ModelGate 不是 Agent 平台，也不是推理引擎；
 - 真实模型验收使用本机 llama.cpp + Qwen2.5-0.5B，详见 `docs/REAL_MODEL_ACCEPTANCE.md`。
+
+## 2026-12-10 governed gateway delivery
+
+This delivery starts from clean `63137ae` on main. Existing Reactor, Connection,
+EventLoop and HTTP foundations are retained. Redis/MySQL and two-process tests
+use dedicated ephemeral local services. Real inference acceptance uses the
+existing local llama.cpp and Qwen2.5-0.5B GGUF, separately from mock load tests.
+See docs/TEST_REPORT.md for verified results and explicit limitations. The
+archive's DELIVERY_MANIFEST.json records the exact final Git commit and changes.

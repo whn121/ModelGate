@@ -1,11 +1,14 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.18)
 project(ModelGate LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Threads REQUIRED)
-find_package(CURL REQUIRED)
+find_package(CURL 7.85 REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_library(HIREDIS_LIBRARY hiredis REQUIRED)
+find_library(MYSQL_LIBRARY mysqlclient REQUIRED)
 find_path(NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp)
 if(NOT NLOHMANN_JSON_INCLUDE_DIR)
     message(FATAL_ERROR "nlohmann/json headers are required")
@@ -31,6 +34,9 @@ set(MODELGATE_CORE
     src/ModelGate/UpstreamRegistry.cpp
     src/ModelGate/UpstreamClient.cpp
     src/ModelGate/ModelGateService.cpp
+    src/ModelGate/RequestContext.cpp
+    src/ModelGate/TrafficController.cpp
+    src/ModelGate/Persistence.cpp
 )
 
 add_library(modelgate_core STATIC ${MODELGATE_CORE})
@@ -39,12 +45,18 @@ target_include_directories(modelgate_core PUBLIC
     ${PROJECT_SOURCE_DIR}/include/ModelGate
     ${NLOHMANN_JSON_INCLUDE_DIR}
 )
-target_link_libraries(modelgate_core PUBLIC Threads::Threads CURL::libcurl)
+target_link_libraries(modelgate_core PUBLIC Threads::Threads CURL::libcurl OpenSSL::Crypto ${HIREDIS_LIBRARY} ${MYSQL_LIBRARY})
 target_compile_options(modelgate_core PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(modelgate src/main.cpp)
 target_link_libraries(modelgate PRIVATE modelgate_core)
 target_compile_options(modelgate PRIVATE -Wall -Wextra -Wpedantic)
+
+option(MODELGATE_SANITIZE "Enable address and undefined behavior sanitizers" OFF)
+if(MODELGATE_SANITIZE)
+    target_compile_options(modelgate_core PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_libraries(modelgate_core PUBLIC -fsanitize=address,undefined)
+endif()
 
 enable_testing()
 add_executable(test_http_parser tests/test_http_parser.cpp)
@@ -62,6 +74,16 @@ target_link_libraries(test_config PRIVATE modelgate_core)
 target_compile_options(test_config PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 add_test(NAME config COMMAND test_config)
 
+add_executable(test_traffic tests/test_traffic.cpp)
+target_link_libraries(test_traffic PRIVATE modelgate_core)
+target_compile_options(test_traffic PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME traffic COMMAND test_traffic)
+
+add_executable(test_persistence tests/test_persistence.cpp)
+target_link_libraries(test_persistence PRIVATE modelgate_core)
+target_compile_options(test_persistence PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME persistence_queue COMMAND test_persistence)
+
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     function(add_modelgate_integration name script)
@@ -75,4 +97,14 @@ if(Python3_Interpreter_FOUND)
     add_modelgate_integration(integration_failover integration_failover.py)
     add_modelgate_integration(integration_bind integration_bind.py)
     add_modelgate_integration(integration_cli integration_cli.py)
+    add_modelgate_integration(integration_faults integration_faults.py)
+    set_tests_properties(integration_faults PROPERTIES TIMEOUT 60 LABELS "faults;load")
+    add_modelgate_integration(integration_governance integration_governance.py)
+    set_tests_properties(integration_governance PROPERTIES TIMEOUT 180 LABELS "redis;mysql;multi_process")
+endif()
+
+option(MODELGATE_REAL_MODEL_TEST "Enable real llama.cpp acceptance (requires local GGUF)" OFF)
+if(MODELGATE_REAL_MODEL_TEST AND Python3_Interpreter_FOUND)
+    add_modelgate_integration(real_model real_model.py)
+    set_tests_properties(real_model PROPERTIES TIMEOUT 240 LABELS "real_model")
 endif()

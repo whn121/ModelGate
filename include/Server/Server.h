@@ -21,9 +21,12 @@ public:
     void stop();    // 停止服务
     void setcreator (std::function<std::shared_ptr<Connection> (int afd, EventLoop* loop)>); //设置对调为了解耦传给io
 
+    void setDrainHandler(std::function<void()> h) { drainHandler_=std::move(h); }
+    void setShutdownHandler(std::function<void()> h) { shutdownHandler_=std::move(h); }
     void setBusinessHandler(IoThreadPool::BusinessHandler handler);
 
 private:
+    std::function<void()> shutdownHandler_,drainHandler_;
     Socket listen_socket_;               // 监听套接字
     EventLoop mainloop_;                 // 主事件循环
     std::unique_ptr<Acceptor> acceptor_; // 接受器

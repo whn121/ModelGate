@@ -9,7 +9,8 @@
 class WorkThreadPool 
 {
 public:
-    WorkThreadPool(int num = 4);
+    WorkThreadPool(int num = 4, std::size_t capacity = 128);
+    inline static std::atomic<long long> queued{0}, rejected{0}, active{0}, wait_us{0}, started{0};
     ~WorkThreadPool();
     // 提交任务。
     // Success：任务已转交给队列。

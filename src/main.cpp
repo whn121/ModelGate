@@ -54,34 +54,31 @@ int main(int argc, char* argv[])
         runtime.bind_host = cfg.listen_host;
         runtime.io_threads = std::max(1, cfg.io_threads);
         runtime.work_threads = std::max(1, cfg.work_threads);
+        runtime.work_queue = cfg.work_queue;
+        runtime.log_path=cfg.log_path;runtime.log_level=cfg.log_level=="ERROR"?2:cfg.log_level=="WARN"?1:0;
 
         modelgate::ModelGateService service(cfg);
         service.StartHealthChecks();
 
         Server server;
-        server.setcreator([](int fd, EventLoop* loop)
+        server.setDrainHandler([&service]{service.Stop();});
+        server.setShutdownHandler([&service]{service.BeginStop();});
+        server.setcreator([&cfg](int fd, EventLoop* loop)
         {
-            return std::make_shared<Connection>(
+            auto conn = std::make_shared<Connection>(
                 fd, std::make_unique<Channel>(fd), loop,
-                std::make_unique<HttpProtocol>());
+                std::make_unique<HttpProtocol>(cfg.request_max_bytes));
+            conn->configureOutput(cfg.send_high_bytes,cfg.slow_client_timeout_ms);
+            return conn;
         });
         server.setBusinessHandler([&service](std::shared_ptr<Connection> conn, const std::any& message)
         {
             try
             {
                 const auto& req = std::any_cast<const HttpRequest&>(message);
-                if (service.WantsStream(req))
-                {
-                    auto response = service.HandleStream(req, [conn](const std::string& bytes) {
-                        if (!conn->isConnected()) return false;
-                        conn->sendRaw(bytes);
-                        return conn->isConnected();
-                    });
-                    if (response) conn->sendRaw(response->serialize());
-                    return;
-                }
-                HttpResponse response = service.Handle(req);
-                conn->sendRaw(response.serialize());
+                std::weak_ptr<Connection> weak=conn;
+                service.Process(req,[conn](const std::string& bytes){return conn->sendRaw(bytes);},
+                    [conn]{conn->finishResponse();},[weak]{auto c=weak.lock();return c && c->requestAlive();});
             }
             catch (const std::bad_any_cast&)
             {
@@ -89,6 +86,7 @@ int main(int argc, char* argv[])
                 response.status = 500;
                 response.body = "{\"error\":\"BAD_MESSAGE_TYPE\"}";
                 conn->sendRaw(response.serialize());
+                conn->finishResponse();
             }
         });
 

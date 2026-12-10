@@ -42,13 +42,11 @@ void IoThreadPool::submit(int afd)
         if (!loop->acceptsConnections()) { ::close(afd); return; }
 
         // 连接数上限：在 loop 线程里判断，计数与连接生命周期一致
-        if (max_connections_ > 0 && active_connections_.load(std::memory_order_relaxed) >= max_connections_)
-        {
-            ::close(afd);
-            LOG_WARN("[IoThreadPool] max connections reached; reject new fd");
-            return;
+        auto count=active_connections_.load(std::memory_order_relaxed);
+        for(;;) {
+            if(max_connections_>0 && count>=max_connections_) { ::close(afd); return; }
+            if(active_connections_.compare_exchange_weak(count,count+1,std::memory_order_relaxed)) break;
         }
-        active_connections_.fetch_add(1, std::memory_order_relaxed);
         // 连接工厂已解耦到上层（buildconn_），此处不再直接创建协议对象
 
         if (buildconn_)

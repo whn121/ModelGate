@@ -11,6 +11,9 @@ struct Config
     std::string bind_host = "127.0.0.1";
     int io_threads = 2;
     int work_threads = 4;
+    int work_queue = 128;
+    std::string log_path="modelgate.log";
+    int log_level=0;
     int max_connections = 4096;
 
     static Config& instance();

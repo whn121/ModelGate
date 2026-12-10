@@ -66,6 +66,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._chunk(f"data: {payload}\n\n".encode())
                 self.wfile.flush()
                 time.sleep(self.server.delay_ms / 1000.0)
+            if req.get("stream_options", {}).get("include_usage"):
+                self._chunk(b'data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}}\n\n')
             self._chunk(b"data: [DONE]\n\n")
             self._chunk(b"")
             self.wfile.flush()
@@ -84,6 +86,7 @@ class Handler(BaseHTTPRequestHandler):
                 "finish_reason": "stop",
             }],
             "gateway_test_double": True,
+            "usage": {"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7},
         })
 
     def log_message(self, *_args):
@@ -92,13 +95,14 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--status", type=int, default=200)
     parser.add_argument("--chunks", type=int, default=3)
     parser.add_argument("--delay-ms", type=int, default=200)
     parser.add_argument("--fail-after", type=int, default=-1)
     args = parser.parse_args()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.status = args.status
     server.chunks = args.chunks
     server.delay_ms = args.delay_ms

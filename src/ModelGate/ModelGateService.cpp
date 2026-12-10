@@ -1,385 +1,1091 @@
 #include "ModelGateService.h"
-
+#include "Metrics/Metrics.h"
 #include "UpstreamClient.h"
-
-#include <nlohmann/json.hpp>
-
 #include <algorithm>
-#include <chrono>
 #include <iomanip>
 #include <sstream>
-#include <string>
-#include <thread>
-#include <vector>
-
+#include <stdexcept>
 namespace modelgate
 {
-    namespace
+using json = nlohmann::json;
+namespace
+{
+std::string Chunk(const std::string &s)
+{
+    std::ostringstream o;
+    o << std::hex << s.size() << "\r\n" << s << "\r\n";
+    return o.str();
+}
+std::string Bearer(const HttpRequest &r)
+{
+    auto a = r.header("authorization");
+    return a.rfind("Bearer ", 0) == 0 && a.size() <= 512 ? a.substr(7) : "";
+}
+json Dynamic(const ModelGateConfig &c)
+{
+    auto j = ConfigJson(c);
+    return {{"agents", j["agents"]},
+            {"models", j["models"]},
+            {"upstreams", j["upstreams"]},
+            {"agent_defaults", j["traffic"]["agent_defaults"]},
+            {"rpm_limit", c.rpm_limit},
+            {"tpm_limit", c.tpm_limit},
+            {"max_concurrency", c.max_concurrency}};
+}
+ModelGateConfig Merge(const ModelGateConfig &c, const json &d)
+{
+    auto j = ConfigJson(c);
+    for (auto key : {"agents", "models", "upstreams"})
+        if (d.contains(key))
+            j[key] = d[key];
+    if (d.contains("agent_defaults"))
+        j["traffic"]["agent_defaults"] = d["agent_defaults"];
+    for (auto key : {"rpm_limit", "tpm_limit", "max_concurrency"})
+        if (d.contains(key))
+            j["listen"][key] = d[key];
+    ModelGateConfig result;
+    std::string error;
+    if (!ParseConfig(j, result, error))
+        throw std::invalid_argument(error);
+    return result;
+}
+bool ModelEnabled(const ModelGateConfig &c, const std::string &model)
+{
+    for (const auto &m : c.models)
+        if (m.at("name") == model)
+            return m.value("enabled", true);
+    return true;
+}
+json Redact(json j)
+{
+    if (j.is_object())
     {
-        std::string chunk(const char* data, std::size_t size)
+        for (auto it = j.begin(); it != j.end(); ++it)
         {
-            std::ostringstream oss;
-            oss << std::hex << size << "\r\n";
-            oss.write(data, static_cast<std::streamsize>(size));
-            oss << "\r\n";
-            return oss.str();
+            if (it.key() == "digest")
+                it.value() = "[redacted]";
+            else
+                it.value() = Redact(it.value());
         }
-
-        const char* kSseHeaders =
-            "HTTP/1.1 200 OK\r\n"
-            "Content-Type: text/event-stream; charset=utf-8\r\n"
-            "Cache-Control: no-cache\r\n"
-            "Connection: close\r\n"
-            "Transfer-Encoding: chunked\r\n\r\n";
-
-        double now_seconds()
+    }
+    else if (j.is_array())
+        for (auto &e : j)
+            e = Redact(e);
+    return j;
+}
+std::map<std::string, std::string> QueryArgs(const std::string &path)
+{
+    std::map<std::string, std::string> out;
+    auto at = path.find('?');
+    if (at == std::string::npos)
+        return out;
+    std::istringstream in(path.substr(at + 1));
+    std::string pair;
+    while (std::getline(in, pair, '&'))
+    {
+        auto eq = pair.find('=');
+        if (eq == std::string::npos || !out.emplace(pair.substr(0, eq), pair.substr(eq + 1)).second)
+            throw std::invalid_argument("INVALID_QUERY");
+    }
+    return out;
+}
+long long Number(const std::map<std::string, std::string> &args, const std::string &key, long long d)
+{
+    auto it = args.find(key);
+    if (it == args.end())
+        return d;
+    if (it->second.empty() || it->second.find_first_not_of("0123456789") != std::string::npos)
+        throw std::invalid_argument("INVALID_QUERY");
+    return std::stoll(it->second);
+}
+} // namespace
+ModelGateService::ModelGateService(ModelGateConfig c)
+    : initial_(c), traffic_(c), persistence_(c), stream_pool_(c.stream_threads, c.stream_queue)
+{
+    if (c.auth_enabled && Env(c.admin_key_env).size() < 24)
+        throw std::runtime_error("ADMIN_KEY_ENV_REQUIRES_AT_LEAST_24_CHARACTERS");
+    for (const auto &u : c.upstreams)
+        if (!u.api_key_env.empty() && Env(u.api_key_env).empty())
+            throw std::runtime_error("MISSING_UPSTREAM_CREDENTIAL");
+    auto stored = persistence_.Load();
+    long long version = 1;
+    if (stored.is_object())
+    {
+        c = Merge(c, stored.at("configuration"));
+        version = stored.at("version");
+    }
+    else if (c.mysql.enabled)
+    {
+        version = 0;
+        if (!persistence_.Save(Dynamic(c), 0, version))
         {
-            return std::chrono::duration<double>(
-                std::chrono::steady_clock::now().time_since_epoch()).count();
+            stored = persistence_.Load();
+            c = Merge(c, stored.at("configuration"));
+            version = stored.at("version");
         }
-
-        bool retryable_status(int status)
+    }
+    Publish(c, version);
+}
+ModelGateService::~ModelGateService()
+{
+    Stop();
+}
+std::shared_ptr<ModelGateService::Snapshot> ModelGateService::SnapshotNow() const
+{
+    return std::atomic_load(&snapshot_);
+}
+void ModelGateService::Publish(const ModelGateConfig &c, long long v)
+{
+    auto s = std::make_shared<Snapshot>();
+    s->config = c;
+    s->version = v;
+    auto previous = SnapshotNow();
+    if (previous && ConfigJson(previous->config)["upstreams"] == ConfigJson(c)["upstreams"])
+        s->router = previous->router;
+    else
+        s->router = std::make_shared<UpstreamRegistry>(c.upstreams, c.circuit_failures, c.circuit_open_ms,
+                                                       c.half_open_probes);
+    std::atomic_store(&snapshot_, s);
+    history_[v] = Dynamic(c);
+    while (history_.size() > 64)
+        history_.erase(history_.begin());
+}
+void ModelGateService::StartHealthChecks()
+{
+    if (health_thread_.joinable())
+        return;
+    health_thread_ = std::thread([this] { HealthLoop(); });
+    lease_thread_ = std::thread([this] { LeaseLoop(); });
+}
+void ModelGateService::Stop()
+{
+    if (stopped_.exchange(true))
+        return;
+    BeginStop();
+    if (health_thread_.joinable())
+        health_thread_.join();
+    if (lease_thread_.joinable())
+        lease_thread_.join();
+    stream_pool_.stop();
+    persistence_.Stop();
+}
+void ModelGateService::HealthLoop()
+{
+    while (!stopping_)
+    {
+        auto s = SnapshotNow();
+        for (const auto &u : s->config.upstreams)
         {
-            return status == 429 || status == 500 || status == 502 ||
-                   status == 503 || status == 504;
+            if (stopping_)
+                break;
+            if (u.enabled)
+                s->router->MarkHealthy(u.name, UpstreamClient::Probe(u, 500));
         }
-    }
-
-    ModelGateService::ModelGateService(ModelGateConfig config)
-        : config_(std::move(config)), registry_(config_.upstreams)
-    {
-        if (config_.rpm_limit > 0)
-            rpm_ = std::make_unique<TokenBucket>(config_.rpm_limit, config_.rpm_limit / 60.0);
-        if (config_.tpm_limit > 0)
-            tpm_ = std::make_unique<TokenBucket>(config_.tpm_limit, config_.tpm_limit / 60.0);
-    }
-
-    ModelGateService::~ModelGateService()
-    {
-        stop_health_ = true;
-        if (health_thread_.joinable()) health_thread_.join();
-    }
-
-    void ModelGateService::StartHealthChecks()
-    {
-        if (health_started_) return;
-        health_started_ = true;
-        stop_health_ = false;
-        health_thread_ = std::thread([this] { HealthLoop(); });
-    }
-
-    void ModelGateService::HealthLoop()
-    {
-        const int interval = std::max(200, config_.health_interval_ms);
-        while (!stop_health_)
-        {
-            for (const auto& upstream : registry_.All())
+        if (initial_.mysql.enabled && !stopping_)
+            try
             {
-                if (!upstream.enabled) continue;
-                registry_.MarkHealthy(upstream.name, UpstreamClient::Probe(upstream));
+                auto stored = persistence_.Load();
+                if (stored.is_object() && stored.at("version").get<long long>() > SnapshotNow()->version)
+                {
+                    std::lock_guard<std::mutex> g(admin_mutex_);
+                    if (stored.at("version").get<long long>() > SnapshotNow()->version)
+                        Publish(Merge(initial_, stored.at("configuration")), stored.at("version"));
+                }
             }
-            for (int i = 0; i < interval / 100 && !stop_health_; ++i)
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            catch (...)
+            {
+            }
+        std::unique_lock<std::mutex> g(wait_mutex_);
+        wake_.wait_for(g, std::chrono::milliseconds(s->config.health_interval_ms),
+                       [this] { return stopping_.load(); });
+    }
+}
+void ModelGateService::LeaseLoop()
+{
+    while (!stopping_)
+    {
+        std::unique_lock<std::mutex> g(wait_mutex_);
+        if (wake_.wait_for(g, std::chrono::milliseconds(initial_.redis.lease_ms / 3),
+                           [this] { return stopping_.load(); }))
+            break;
+        g.unlock();
+        traffic_.Renew();
+    }
+}
+HttpResponse ModelGateService::Error(int status, const std::string &code) const
+{
+    HttpResponse r;
+    r.status = status;
+    r.body = json{{"error", {{"message", code}, {"type", "modelgate_error"}, {"code", code}}}}.dump();
+    if (status == 429 || status == 503)
+        r.headers.emplace_back("Retry-After", status == 429 ? "60" : "1");
+    return r;
+}
+bool ModelGateService::Authenticate(const HttpRequest &r, const ModelGateConfig &c, json &agent)
+{
+    if (!c.auth_enabled)
+    {
+        agent = {{"agent_id", "anonymous"}, {"models", json::array()}};
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> g(auth_mutex_);
+        auto w = UnixMillis() / 60000;
+        if (auth_window_ != w)
+        {
+            auth_window_ = w;
+            auth_failures_ = 0;
+        }
+        if (auth_failures_ >= 120)
+            return false;
+    }
+    const auto key = Bearer(r);
+    const auto digest = Digest(key);
+    const auto now = UnixMillis() / 1000;
+    for (const auto &a : c.agents)
+        for (const auto &k : a.at("keys"))
+            if (SecureEqual(k.at("digest"), digest) && !key.empty())
+            {
+                if (a.value("enabled", true) && k.value("enabled", true) &&
+                    (k.value("expires_at", 0LL) == 0 || k.value("expires_at", 0LL) > now))
+                {
+                    agent = a;
+                    return true;
+                }
+            }
+    {
+        std::lock_guard<std::mutex> g(auth_mutex_);
+        ++auth_failures_;
+    }
+    return false;
+}
+void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<void()> done,
+                               std::function<bool()> alive)
+{
+    const auto s = SnapshotNow();
+    const auto path = r.path.substr(0, r.path.find('?'));
+    auto send = [&](HttpResponse out)
+    {
+        sink(out.serialize());
+        done();
+    };
+    if (path.rfind("/admin/", 0) == 0)
+    {
+        send(Admin(r, s));
+        return;
+    }
+    if (path == "/healthz" && r.method == "GET")
+    {
+        HttpResponse out;
+        out.body = json{{"service", "ModelGate"},
+                        {"healthy", s->router->HealthyCount()},
+                        {"active", active_.load()},
+                        {"config_version", s->version}}
+                       .dump();
+        send(out);
+        return;
+    }
+    if (path == "/metrics")
+    {
+        if (r.method != "GET")
+        {
+            send(Error(405, "METHOD_NOT_ALLOWED"));
+            return;
+        }
+        if (s->config.auth_enabled && !SecureEqual(Bearer(r), Env(s->config.admin_key_env)))
+        {
+            send(Error(401, "ADMIN_AUTH_REQUIRED"));
+            return;
+        }
+        HttpResponse out;
+        out.content_type = "text/plain; version=0.0.4";
+        out.body = MetricsText();
+        send(out);
+        return;
+    }
+    if (path == "/v1/models")
+    {
+        if (r.method != "GET")
+        {
+            send(Error(405, "METHOD_NOT_ALLOWED"));
+            return;
+        }
+        json agent;
+        if (!Authenticate(r, s->config, agent))
+        {
+            send(Error(401, "INVALID_API_KEY"));
+            return;
+        }
+        auto data = json::array();
+        for (const auto &m : s->router->Models())
+            if (ModelEnabled(s->config, m) &&
+                (!s->config.auth_enabled ||
+                 std::find(agent["models"].begin(), agent["models"].end(), json(m)) != agent["models"].end()))
+                data.push_back({{"id", m}, {"object", "model"}, {"owned_by", "ModelGate"}});
+        HttpResponse out;
+        out.body = json{{"object", "list"}, {"data", data}}.dump();
+        send(out);
+        return;
+    }
+    if (path != "/v1/chat/completions")
+    {
+        send(Error(404, "NOT_FOUND"));
+        return;
+    }
+    if (r.method != "POST")
+    {
+        send(Error(405, "METHOD_NOT_ALLOWED"));
+        return;
+    }
+    auto ctx = std::make_shared<RequestContext>();
+    ctx->start = r.received_at;
+    ctx->deadline = ctx->start + std::chrono::milliseconds(s->config.request_timeout_ms);
+    ctx->client_alive = [this, alive] { return !stopping_ && alive(); };
+    ++requests_;
+    auto reject = [&](int status, const std::string &code)
+    {
+        Finalize(ctx, nullptr, status, code);
+        auto out = Error(status, code);
+        out.headers.emplace_back("X-Request-Id", ctx->request_id);
+        send(out);
+    };
+    if (stopping_)
+    {
+        reject(503, "SERVICE_SHUTTING_DOWN");
+        return;
+    }
+    if (std::chrono::steady_clock::now() - ctx->start > std::chrono::milliseconds(s->config.queue_timeout_ms))
+    {
+        reject(503, "QUEUE_TIMEOUT");
+        return;
+    }
+    if (r.body.size() > s->config.request_max_bytes)
+    {
+        reject(413, "REQUEST_TOO_LARGE");
+        return;
+    }
+    json body;
+    try
+    {
+        body = json::parse(r.body);
+    }
+    catch (...)
+    {
+        reject(400, "BAD_JSON");
+        return;
+    }
+    ctx->state = RequestContext::State::PARSED;
+    if (!body.is_object() || !body.contains("model") || !body["model"].is_string() ||
+        body["model"].get<std::string>().empty())
+    {
+        reject(400, "MISSING_MODEL");
+        return;
+    }
+    if (body["model"].get<std::string>().size() > 128)
+    {
+        reject(400, "INVALID_MODEL");
+        return;
+    }
+    ctx->model = body["model"];
+    if (!body.contains("messages") || !body["messages"].is_array())
+    {
+        reject(400, "INVALID_MESSAGES");
+        return;
+    }
+    for (const auto &m : body["messages"])
+    {
+        if (!m.is_object() || !m.contains("role") || !m["role"].is_string() ||
+            (!m.contains("content") && !m.contains("tool_calls")))
+        {
+            reject(400, "INVALID_MESSAGES");
+            return;
+        }
+        if (m.contains("content") && !m["content"].is_string() && !m["content"].is_array() &&
+            !m["content"].is_null())
+        {
+            reject(400, "INVALID_MESSAGES");
+            return;
         }
     }
-
-    HttpResponse ModelGateService::JsonError(int status, const std::string& code) const
+    if (body.contains("stream") && !body["stream"].is_boolean())
     {
-        HttpResponse r;
-        r.status = status;
-        r.body = nlohmann::json{{"error", code}}.dump();
-        return r;
+        reject(400, "INVALID_STREAM");
+        return;
     }
-
-    bool ModelGateService::AcquireQuota(std::size_t bytes, std::string& error)
-    {
-        if (config_.max_concurrency > 0)
+    ctx->stream = body.value("stream", false);
+    for (auto k : {"max_tokens", "max_completion_tokens"})
+        if (body.contains(k) && (!body[k].is_number_integer() || body[k].get<long long>() < 1 ||
+                                 body[k].get<long long>() > 1000000000))
         {
-            const int current = active_.fetch_add(1);
-            if (current >= config_.max_concurrency)
+            reject(400, "INVALID_TOKEN_LIMIT");
+            return;
+        }
+    for (auto field : {"temperature", "top_p"})
+        if (body.contains(field) &&
+            (!body[field].is_number() || body[field].get<double>() < 0 ||
+             body[field].get<double>() > (std::string(field) == "temperature" ? 2 : 1)))
+        {
+            reject(400, "INVALID_SAMPLING_PARAMETER");
+            return;
+        }
+    if (body.contains("n") &&
+        (!body["n"].is_number_integer() || body["n"].get<long long>() < 1 || body["n"].get<long long>() > 16))
+    {
+        reject(400, "INVALID_N");
+        return;
+    }
+    if (body.contains("tools") && !body["tools"].is_array())
+    {
+        reject(400, "INVALID_TOOLS");
+        return;
+    }
+    json agent;
+    if (!Authenticate(r, s->config, agent))
+    {
+        reject(401, "INVALID_API_KEY");
+        return;
+    }
+    ctx->agent_id = agent.at("agent_id");
+    ctx->state = RequestContext::State::AUTHENTICATED;
+    if (s->config.auth_enabled &&
+        std::find(agent["models"].begin(), agent["models"].end(), json(ctx->model)) == agent["models"].end())
+    {
+        reject(403, "MODEL_FORBIDDEN");
+        return;
+    }
+    if (!ModelEnabled(s->config, ctx->model) || !s->router->HasModel(ctx->model))
+    {
+        reject(404, "MODEL_NOT_FOUND");
+        return;
+    }
+    Limits al = ReadLimits(agent.value("limits", json::object()), s->config.agent_defaults), ml;
+    if (agent.contains("model_limits") && agent["model_limits"].contains(ctx->model))
+        ml = ReadLimits(agent["model_limits"][ctx->model]);
+    long long budget = 0;
+    if (body.contains("modelgate_token_budget"))
+    {
+        if (!body["modelgate_token_budget"].is_number_integer() ||
+            body["modelgate_token_budget"].get<long long>() < 1 ||
+            body["modelgate_token_budget"].get<long long>() > 1000000000)
+        {
+            reject(400, "INVALID_TOKEN_BUDGET");
+            return;
+        }
+        budget = body["modelgate_token_budget"].get<long long>();
+        body.erase("modelgate_token_budget");
+    }
+    if ((s->config.tpm_limit > 0 || al.tpm > 0 || ml.tpm > 0) && budget == 0)
+    {
+        reject(400, "TOKEN_BUDGET_REQUIRED");
+        return;
+    }
+    if (budget > 0 &&
+        ((body.contains("max_tokens") && body["max_tokens"].get<long long>() > budget) ||
+         (body.contains("max_completion_tokens") && body["max_completion_tokens"].get<long long>() > budget)))
+    {
+        reject(400, "INVALID_TOKEN_BUDGET");
+        return;
+    }
+    if (ctx->stream && body.contains("stream_options") && !body["stream_options"].is_object())
+    {
+        reject(400, "INVALID_STREAM_OPTIONS");
+        return;
+    }
+    ctx->state = RequestContext::State::VALIDATED;
+    std::shared_ptr<Lease> lease;
+    std::string error;
+    if (!traffic_.Acquire(ctx, al, ml, budget, lease, error,
+                          Limits{s->config.rpm_limit, s->config.tpm_limit, s->config.max_concurrency}))
+    {
+        reject(error == "REDIS_UNAVAILABLE" ? 503 : 429, error);
+        return;
+    }
+    ctx->admitted = true;
+    ctx->state = RequestContext::State::ADMITTED;
+    ++active_;
+    if (ctx->stream)
+    {
+        ++streams_;
+        ++stream_active_;
+        body["stream_options"]["include_usage"] = true;
+        Task task;
+        task.enqueued = ctx->start;
+        task.run_ = [this, ctx, s, lease, body = body.dump(), sink, done]
+        { Execute(ctx, s, lease, body, sink, done); };
+        if (stream_pool_.submit(std::move(task)) != TaskQueue::PushResult::Success)
+        {
+            Finalize(ctx, lease, 503, "STREAM_QUEUE_FULL");
+            send(Error(503, "STREAM_QUEUE_FULL"));
+        }
+    }
+    else
+        Execute(ctx, s, lease, body.dump(), std::move(sink), std::move(done));
+}
+void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const std::shared_ptr<Snapshot> &s,
+                               const std::shared_ptr<Lease> &lease, std::string body, Sink sink,
+                               std::function<void()> done)
+{
+    struct Done
+    {
+        std::function<void()> f;
+        ~Done()
+        {
+            try
             {
-                active_.fetch_sub(1);
-                rate_limited_total_.fetch_add(1);
-                error = "CONCURRENCY_LIMIT";
-                return false;
+                f();
             }
+            catch (...)
+            {
+            }
+        }
+    } completion{done};
+    bool committed = false;
+    auto fail = [&](int status, const std::string &error)
+    {
+        if (committed)
+        {
+            sink(Chunk("event: error\ndata: " +
+                       json{{"error", {{"code", error}}}, {"request_id", ctx->request_id}}.dump() + "\n\n"));
+            sink("0\r\n\r\n");
         }
         else
         {
-            active_.fetch_add(1);
+            auto out = Error(status, error);
+            out.headers.emplace_back("X-Request-Id", ctx->request_id);
+            sink(out.serialize());
         }
-
-        const double now = now_seconds();
-        if (rpm_ && !rpm_->tryAcquire(now))
-        {
-            active_.fetch_sub(1);
-            rate_limited_total_.fetch_add(1);
-            error = "RPM_LIMIT";
-            return false;
-        }
-        if (tpm_)
-        {
-            const double cost = std::max<std::size_t>(1, bytes / 4);
-            if (!tpm_->tryAcquire(now, cost))
-            {
-                active_.fetch_sub(1);
-                rate_limited_total_.fetch_add(1);
-                error = "TPM_LIMIT";
-                return false;
-            }
-        }
-        requests_total_.fetch_add(1);
-        return true;
-    }
-
-    void ModelGateService::ReleaseQuota()
+        Finalize(ctx, lease, status, error);
+    };
+    try
     {
-        active_.fetch_sub(1);
-    }
-
-    std::string ModelGateService::MetricsText() const
-    {
-        std::ostringstream os;
-        os << "# HELP modelgate_requests_total Requests entering chat handling\n";
-        os << "# TYPE modelgate_requests_total counter\n";
-        os << "modelgate_requests_total " << requests_total_.load() << "\n";
-        os << "modelgate_success_total " << success_total_.load() << "\n";
-        os << "modelgate_failed_total " << failed_total_.load() << "\n";
-        os << "modelgate_rate_limited_total " << rate_limited_total_.load() << "\n";
-        os << "modelgate_upstream_error_total " << upstream_error_total_.load() << "\n";
-        os << "modelgate_stream_total " << stream_total_.load() << "\n";
-        os << "modelgate_active_requests " << active_.load() << "\n";
-        os << "modelgate_upstreams " << registry_.Size() << "\n";
-        os << "modelgate_upstreams_healthy " << registry_.HealthyCount() << "\n";
-        os << "modelgate_rpm_limit " << config_.rpm_limit << "\n";
-        os << "modelgate_tpm_limit " << config_.tpm_limit << "\n";
-        os << "modelgate_max_concurrency " << config_.max_concurrency << "\n";
-        return os.str();
-    }
-
-    bool ModelGateService::WantsStream(const HttpRequest& request) const
-    {
-        if (request.method != "POST" || request.path != "/v1/chat/completions") return false;
-        try
+        if (std::chrono::steady_clock::now() - ctx->start >
+            std::chrono::milliseconds(s->config.queue_timeout_ms))
         {
-            const auto body = nlohmann::json::parse(request.body);
-            return body.is_object() && body.value("stream", false) == true;
+            fail(503, "QUEUE_TIMEOUT");
+            return;
         }
-        catch (...) { return false; }
-    }
-
-    HttpResponse ModelGateService::Chat(const HttpRequest& request)
-    {
-        std::string quota_error;
-        if (!AcquireQuota(request.body.size(), quota_error))
-            return JsonError(429, quota_error);
-        auto guard = std::shared_ptr<void>(nullptr, [this](void*) { ReleaseQuota(); });
-
-        nlohmann::json body;
-        try { body = nlohmann::json::parse(request.body); }
-        catch (const nlohmann::json::exception&) { failed_total_.fetch_add(1); return JsonError(400, "BAD_JSON"); }
-        if (!body.is_object() || !body.contains("model") || !body["model"].is_string())
-        {
-            failed_total_.fetch_add(1);
-            return JsonError(400, "MISSING_MODEL");
-        }
-        const std::string model = body["model"].get<std::string>();
-        if (!registry_.HasModel(model))
-        {
-            failed_total_.fetch_add(1);
-            return JsonError(404, "MODEL_NOT_FOUND");
-        }
-
         std::vector<std::string> tried;
-        std::string last_error = "NO_HEALTHY_UPSTREAM";
-        int last_status = 0;
-        std::string last_body;
-        std::string last_upstream;
-        for (;;)
+        for (int attempt = 0; attempt < s->config.retry_attempts; ++attempt)
         {
-            const auto upstream = registry_.Pick(model, tried);
-            if (!upstream) break;
-            const auto result = UpstreamClient::Complete(*upstream, request.body);
-            if (result.transport_ok)
+            if (stopping_ || ctx->cancelled || !ctx->client_alive())
             {
-                if (retryable_status(result.status))
-                {
-                    tried.push_back(upstream->name);
-                    last_status = result.status;
-                    last_body = result.body;
-                    last_upstream = upstream->name;
-                    last_error = "UPSTREAM_HTTP_" + std::to_string(result.status);
-                    continue;
-                }
-                HttpResponse r;
-                r.status = result.status;
-                r.body = result.body;
-                r.content_type = "application/json";
-                r.headers.push_back({"X-ModelGate-Upstream", upstream->name});
-                if (r.status >= 200 && r.status < 300) success_total_.fetch_add(1);
-                else failed_total_.fetch_add(1);
-                return r;
+                ctx->cancelled = true;
+                fail(499, "REQUEST_CANCELLED");
+                return;
             }
-            tried.push_back(upstream->name);
-            registry_.MarkHealthy(upstream->name, false);
-            upstream_error_total_.fetch_add(1);
-            last_error = result.error;
+            if (std::chrono::steady_clock::now() >= ctx->deadline)
+            {
+                fail(504, "UPSTREAM_TIMEOUT");
+                return;
+            }
+            ctx->state = RequestContext::State::ROUTING;
+            auto u = s->router->Pick(ctx->model, tried);
+            if (!u)
+            {
+                fail(503, "NO_HEALTHY_UPSTREAM");
+                return;
+            }
+            tried.push_back(u->name);
+            ctx->upstream_id = u->name;
+            ctx->state = RequestContext::State::UPSTREAM_ACTIVE;
+            ++upstream_requests_;
+            const auto start = std::chrono::steady_clock::now();
+            int status = 0;
+            bool ok = false, safe = false;
+            std::string response, error, retry_after;
+            if (ctx->stream)
+            {
+                auto result = UpstreamClient::Stream(
+                    *u, body,
+                    [&](int, const std::string &)
+                    {
+                        committed = true;
+                        return sink("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; "
+                                    "charset=utf-8\r\nCache-Control: no-cache\r\nConnection: "
+                                    "close\r\nTransfer-Encoding: chunked\r\nX-Request-Id: " +
+                                    ctx->request_id + "\r\nX-ModelGate-Upstream: " + u->name + "\r\n\r\n");
+                    },
+                    [&](const char *p, size_t n)
+                    {
+                        if (stopping_)
+                            ctx->cancelled = true;
+                        return !ctx->cancelled && sink(Chunk(std::string(p, n)));
+                    },
+                    ctx, s->config.response_max_bytes);
+                status = result.status;
+                ok = result.ok;
+                safe = result.safe_retry;
+                response = std::move(result.body);
+                error = result.error;
+                retry_after = result.retry_after;
+            }
+            else
+            {
+                auto result = UpstreamClient::Complete(*u, body, ctx, s->config.response_max_bytes);
+                status = result.status;
+                ok = result.transport_ok;
+                safe = result.safe_retry;
+                response = std::move(result.body);
+                error = result.error;
+                retry_after = result.retry_after;
+            }
+            upstream_latency_us_ += std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - start)
+                                        .count();
+            const bool failure =
+                (!ok || status >= 500 || status == 429) && !ctx->cancelled && ctx->client_alive();
+            s->router->Report(u->name, failure, u->circuit_epoch);
+            if (failure)
+                ++upstream_errors_;
+            if (ctx->cancelled || !ctx->client_alive())
+            {
+                ctx->cancelled = true;
+                Finalize(ctx, lease, 499, "REQUEST_CANCELLED");
+                return;
+            }
+            if (!committed && attempt + 1 < s->config.retry_attempts &&
+                (safe ||
+                 (s->config.retry_http_errors && retry_after.empty() && (status == 429 || status >= 500))) &&
+                tried.size() < s->config.upstreams.size())
+                continue;
+            if (!ok && (committed || status < 300))
+            {
+                fail(error == "UPSTREAM_TIMEOUT" ? 504 : 502, error.empty() ? "UPSTREAM_FAILED" : error);
+                return;
+            }
+            if (ctx->stream && ok)
+            {
+                if (!sink("0\r\n\r\n"))
+                    ctx->cancelled = true;
+                Finalize(ctx, lease, ctx->cancelled ? 499 : 200, ctx->cancelled ? "REQUEST_CANCELLED" : "");
+                return;
+            }
+            HttpResponse out;
+            out.status = status;
+            out.body = response;
+            out.headers = {{"X-Request-Id", ctx->request_id},
+                           {"X-ModelGate-Upstream", u->name},
+                           {"X-ModelGate-Tried", std::to_string(tried.size())}};
+            if (!retry_after.empty())
+                out.headers.emplace_back("Retry-After", retry_after);
+            // Upstream errors are normalized; never reflect provider credentials or debug details.
+            if (status >= 400)
+            {
+                out = Error(status, "UPSTREAM_HTTP_" + std::to_string(status));
+                out.headers.emplace_back("X-Request-Id", ctx->request_id);
+                if (!retry_after.empty())
+                    out.headers.emplace_back("Retry-After", retry_after);
+            }
+            if (!sink(out.serialize()))
+                ctx->cancelled = true;
+            Finalize(ctx, lease, ctx->cancelled ? 499 : status,
+                     ctx->cancelled  ? "REQUEST_CANCELLED"
+                     : status >= 400 ? "UPSTREAM_HTTP_" + std::to_string(status)
+                                     : "");
+            return;
         }
-        failed_total_.fetch_add(1);
-        if (last_status >= 300)
-        {
-            HttpResponse r;
-            r.status = last_status;
-            r.body = last_body;
-            r.content_type = "application/json";
-            r.headers.push_back({"X-ModelGate-Upstream", last_upstream});
-            r.headers.push_back({"X-ModelGate-Tried", std::to_string(tried.size())});
-            return r;
-        }
-        if (tried.empty()) return JsonError(503, "NO_HEALTHY_UPSTREAM");
-        const int status = (last_error == "UPSTREAM_TIMEOUT") ? 504 : 502;
-        HttpResponse r = JsonError(status, last_error);
-        r.headers.push_back({"X-ModelGate-Tried", std::to_string(tried.size())});
-        return r;
+        fail(502, "UPSTREAM_FAILED");
     }
-
-    std::optional<HttpResponse> ModelGateService::HandleStream(
-        const HttpRequest& request,
-        const std::function<bool(const std::string&)>& sink)
+    catch (...)
     {
-        std::string quota_error;
-        if (!AcquireQuota(request.body.size(), quota_error))
-            return JsonError(429, quota_error);
-        auto guard = std::shared_ptr<void>(nullptr, [this](void*) { ReleaseQuota(); });
-        stream_total_.fetch_add(1);
-
-        nlohmann::json body;
-        try { body = nlohmann::json::parse(request.body); }
-        catch (const nlohmann::json::exception&) { failed_total_.fetch_add(1); return JsonError(400, "BAD_JSON"); }
-        if (!body.is_object() || !body.contains("model") || !body["model"].is_string())
-        {
-            failed_total_.fetch_add(1);
-            return JsonError(400, "MISSING_MODEL");
-        }
-        const std::string model = body["model"].get<std::string>();
-        if (!registry_.HasModel(model))
-        {
-            failed_total_.fetch_add(1);
-            return JsonError(404, "MODEL_NOT_FOUND");
-        }
-
-        std::vector<std::string> tried;
-        std::string last_error = "NO_HEALTHY_UPSTREAM";
-        int last_status = 0;
-        std::string last_body;
-        std::string last_upstream;
-        for (;;)
-        {
-            const auto upstream = registry_.Pick(model, tried);
-            if (!upstream) break;
-
-            const auto result = UpstreamClient::Stream(
-                *upstream, request.body,
-                [&](int status, const std::string&) {
-                    if (status < 200 || status >= 300) return false;
-                    return sink(kSseHeaders);
-                },
-                [&](const char* data, std::size_t size) {
-                    return sink(chunk(data, size));
-                });
-
-            if (result.ok)
-            {
-                sink("0\r\n\r\n");
-                success_total_.fetch_add(1);
-                return std::nullopt;
-            }
-            if (result.headers_sent)
-            {
-                const std::string error_event =
-                    "event: error\ndata: upstream stream ended before completion\n\n";
-                sink(chunk(error_event.data(), error_event.size()));
-                sink("0\r\n\r\n");
-                failed_total_.fetch_add(1);
-                return std::nullopt;
-            }
-            if (result.status >= 300)
-            {
-                if (retryable_status(result.status))
-                {
-                    tried.push_back(upstream->name);
-                    last_status = result.status;
-                    last_body = result.body;
-                    last_upstream = upstream->name;
-                    last_error = "UPSTREAM_HTTP_" + std::to_string(result.status);
-                    continue;
-                }
-                HttpResponse r;
-                r.status = result.status;
-                r.body = result.body;
-                r.content_type = "application/json";
-                r.headers.push_back({"X-ModelGate-Upstream", upstream->name});
-                failed_total_.fetch_add(1);
-                return r;
-            }
-            tried.push_back(upstream->name);
-            registry_.MarkHealthy(upstream->name, false);
-            upstream_error_total_.fetch_add(1);
-            last_error = result.error;
-        }
-        failed_total_.fetch_add(1);
-        if (last_status >= 300)
-        {
-            HttpResponse r;
-            r.status = last_status;
-            r.body = last_body;
-            r.content_type = "application/json";
-            r.headers.push_back({"X-ModelGate-Upstream", last_upstream});
-            r.headers.push_back({"X-ModelGate-Tried", std::to_string(tried.size())});
-            return r;
-        }
-        if (tried.empty()) return JsonError(503, "NO_HEALTHY_UPSTREAM");
-        const int status = (last_error == "UPSTREAM_TIMEOUT") ? 504 : 502;
-        return JsonError(status, last_error);
-    }
-
-    HttpResponse ModelGateService::Handle(const HttpRequest& request)
-    {
-        if (request.method == "GET" && request.path == "/metrics")
-        {
-            HttpResponse r;
-            r.content_type = "text/plain; version=0.0.4";
-            r.body = MetricsText();
-            return r;
-        }
-
-        if (request.method == "GET" && request.path == "/healthz")
-        {
-            HttpResponse r;
-            nlohmann::json body{{"ok", true}, {"service", "ModelGate"},
-                                {"phase", "p1-sse"},
-                                {"upstreams", registry_.Size()},
-                                {"healthy", registry_.HealthyCount()},
-                                {"active", active_.load()},
-                                {"models", registry_.Models()}};
-            r.body = body.dump();
-            return r;
-        }
-
-        if (request.method == "GET" && request.path == "/v1/models")
-        {
-            HttpResponse r;
-            nlohmann::json models = nlohmann::json::array();
-            for (const auto& name : registry_.Models())
-                models.push_back({{"id", name}, {"object", "model"}});
-            r.body = nlohmann::json{{"object", "list"}, {"data", models}}.dump();
-            return r;
-        }
-
-        if (request.path != "/v1/chat/completions")
-            return JsonError(404, "NOT_FOUND");
-        if (request.method != "POST")
-            return JsonError(405, "METHOD_NOT_ALLOWED");
-        return Chat(request);
+        fail(500, "INTERNAL_ERROR");
     }
 }
+void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const std::shared_ptr<Lease> &lease,
+                                int status, const std::string &error)
+{
+    auto state = c->cancelled.load()             ? RequestContext::State::CANCELLED
+                 : status == 504                 ? RequestContext::State::TIMEOUT
+                 : status >= 200 && status < 300 ? RequestContext::State::COMPLETED
+                                                 : RequestContext::State::FAILED;
+    if (!c->Finish(state))
+        return;
+    c->http_status = status;
+    c->error = error;
+    const auto latency =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c->start).count();
+    if (c->admitted)
+    {
+        --active_;
+        if (c->stream)
+            --stream_active_;
+    }
+    if (state == RequestContext::State::CANCELLED)
+        ++cancelled_;
+    else if (status >= 200 && status < 300)
+        ++success_;
+    else
+    {
+        ++failed_;
+        if (status == 429)
+            ++limited_;
+    }
+    traffic_.Release(lease, c->usage.is_object() ? c->usage.at("total_tokens").get<long long>() : -1);
+    {
+        std::lock_guard<std::mutex> g(metrics_mutex_);
+        latencies_.push_back(latency);
+        if (latencies_.size() > 8192)
+            latencies_.pop_front();
+    }
+    const std::string name = state == RequestContext::State::COMPLETED   ? "COMPLETED"
+                             : state == RequestContext::State::CANCELLED ? "CANCELLED"
+                             : state == RequestContext::State::TIMEOUT   ? "TIMEOUT"
+                                                                         : "FAILED";
+    persistence_.Enqueue({{"request_id", c->request_id},
+                          {"agent_id", c->agent_id},
+                          {"model", c->model},
+                          {"upstream_id", c->upstream_id},
+                          {"request_time", c->request_time},
+                          {"finish_time", UnixMillis()},
+                          {"http_status", status},
+                          {"state", name},
+                          {"error", error},
+                          {"stream", c->stream},
+                          {"latency_ms", latency},
+                          {"cancel_reason", state == RequestContext::State::CANCELLED ? error : ""},
+                          {"usage", c->usage},
+                          {"usage_source", c->usage.is_object() ? "upstream" : "unavailable"}});
+    c->audit_recorded = true;
+    ++audit_total_;
+}
+HttpResponse ModelGateService::Handle(const HttpRequest &r)
+{
+    std::string bytes;
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool done = false;
+    Process(
+        r,
+        [&](const std::string &b)
+        {
+            bytes += b;
+            return true;
+        },
+        [&]
+        {
+            std::lock_guard<std::mutex> g(mutex);
+            done = true;
+            cv.notify_one();
+        });
+    {
+        std::unique_lock<std::mutex> g(mutex);
+        cv.wait(g, [&] { return done; });
+    }
+    HttpResponse out;
+    auto at = bytes.find(' ');
+    if (at != std::string::npos)
+        out.status = std::stoi(bytes.substr(at + 1));
+    auto head = bytes.find("\r\n\r\n");
+    out.body = head == std::string::npos ? bytes : bytes.substr(head + 4);
+    return out;
+}
+std::string ModelGateService::MetricsText()
+{
+    std::ostringstream o;
+    o << "modelgate_requests_total " << requests_ << "\nmodelgate_requests_success_total " << success_
+      << "\nmodelgate_requests_failed_total " << failed_ << "\nmodelgate_requests_limited_total " << limited_
+      << "\nmodelgate_requests_cancelled_total " << cancelled_ << "\nmodelgate_active_requests " << active_
+      << "\nmodelgate_streaming_requests " << stream_active_ << "\nmodelgate_stream_total " << streams_
+      << "\nmodelgate_upstream_requests_total " << upstream_requests_ << "\nmodelgate_upstream_errors_total "
+      << upstream_errors_ << "\nmodelgate_upstream_latency_seconds_sum "
+      << upstream_latency_us_.load() / 1000000.0 << "\nmodelgate_work_queue_size " << WorkThreadPool::queued
+      << "\nmodelgate_work_queue_rejected_total " << WorkThreadPool::rejected << "\nmodelgate_active_workers "
+      << WorkThreadPool::active << "\nmodelgate_task_wait_latency_seconds_sum "
+      << WorkThreadPool::wait_us.load() / 1000000.0 << "\nmodelgate_task_wait_latency_seconds_count "
+      << WorkThreadPool::started << "\nmodelgate_audit_finalized_total " << audit_total_ << "\n";
+    o << "modelgate_send_pending_peak_bytes " << Metrics::conn_max_send_queue_bytes << "\n";
+    for (const auto &j : {traffic_.Stats(), persistence_.Stats()})
+        for (auto it = j.begin(); it != j.end(); ++it)
+            if (it.value().is_number())
+                o << "modelgate_" << it.key() << " " << it.value() << "\n";
+    std::vector<double> l;
+    {
+        std::lock_guard<std::mutex> g(metrics_mutex_);
+        l.assign(latencies_.begin(), latencies_.end());
+    }
+    std::sort(l.begin(), l.end());
+    for (double p : {.50, .95, .99})
+        o << "modelgate_request_latency_seconds{quantile=\"" << p << "\"} "
+          << (l.empty() ? 0 : l[static_cast<size_t>((l.size() - 1) * p)] / 1000.0) << "\n";
+    for (const auto &u : SnapshotNow()->router->Status())
+        o << "modelgate_upstream_health{upstream=\"" << u["name"].get<std::string>() << "\"} "
+          << (u["healthy"].get<bool>() ? 1 : 0) << "\nmodelgate_circuit_breaker_state{upstream=\""
+          << u["name"].get<std::string>() << "\"} "
+          << (u["circuit"] == "CLOSED" ? 0
+              : u["circuit"] == "OPEN" ? 1
+                                       : 2)
+          << "\n";
+    return o.str();
+}
+HttpResponse ModelGateService::Admin(const HttpRequest &r, const std::shared_ptr<Snapshot> &observed)
+{
+    const auto admin = Env(initial_.admin_key_env);
+    if (admin.size() < 24 || !SecureEqual(Bearer(r), admin))
+        return Error(401, "ADMIN_AUTH_REQUIRED");
+    const auto path = r.path.substr(0, r.path.find('?'));
+    auto ok = [](const json &data, int status = 200)
+    {
+        HttpResponse out;
+        out.status = status;
+        out.body = data.dump();
+        return out;
+    };
+    try
+    {
+        if (r.method == "GET")
+        {
+            if (path == "/admin/status")
+                return ok({{"version", observed->version},
+                           {"active_requests", active_.load()},
+                           {"streaming_requests", stream_active_.load()},
+                           {"traffic", traffic_.Stats()},
+                           {"persistence", persistence_.Stats()},
+                           {"upstreams", observed->router->Status()}});
+            if (path == "/admin/metrics")
+            {
+                HttpResponse out;
+                out.content_type = "text/plain";
+                out.body = MetricsText();
+                return out;
+            }
+            if (path == "/admin/config")
+                return ok(
+                    {{"version", observed->version}, {"configuration", Redact(Dynamic(observed->config))}});
+            if (path == "/admin/audits" || path == "/admin/usage")
+            {
+                auto args = QueryArgs(r.path);
+                auto to = Number(args, "to", UnixMillis()), from = Number(args, "from", to - 3600000),
+                     limit = Number(args, "limit", 50), offset = Number(args, "offset", 0);
+                if (to < from || to - from > 7 * 86400000LL || limit < 1 || limit > 200 || offset > 100000)
+                    return Error(400, "INVALID_QUERY_RANGE");
+                return ok({{"data", persistence_.Query(path == "/admin/usage", from, to, limit, offset)},
+                           {"limit", limit},
+                           {"offset", offset}});
+            }
+            std::string collection;
+            if (path == "/admin/agents")
+                collection = "agents";
+            if (path == "/admin/models")
+                collection = "models";
+            if (path == "/admin/upstreams")
+                collection = "upstreams";
+            if (!collection.empty())
+            {
+                auto args = QueryArgs(r.path);
+                auto limit = Number(args, "limit", 50), offset = Number(args, "offset", 0);
+                if (limit < 1 || limit > 200 || offset > 100000)
+                    return Error(400, "INVALID_PAGINATION");
+                auto all = Dynamic(observed->config).at(collection);
+                auto data = json::array();
+                for (size_t i = static_cast<size_t>(offset);
+                     i < all.size() && data.size() < static_cast<size_t>(limit); ++i)
+                    data.push_back(Redact(all[i]));
+                return ok({{"data", data},
+                           {"version", observed->version},
+                           {"limit", limit},
+                           {"offset", offset},
+                           {"total", all.size()}});
+            }
+            if (path == "/admin/upstreams/health")
+                return ok({{"data", observed->router->Status()}});
+            return Error(404, "NOT_FOUND");
+        }
+        if (r.method != "POST" && r.method != "PUT" && r.method != "PATCH" && r.method != "DELETE")
+            return Error(405, "METHOD_NOT_ALLOWED");
+        std::lock_guard<std::mutex> g(admin_mutex_);
+        auto current = SnapshotNow();
+        const auto match = r.header("if-match");
+        if (match.empty())
+            return Error(428, "CONFIG_VERSION_REQUIRED");
+        if (match != std::to_string(current->version))
+            return Error(409, "CONFIG_VERSION_CONFLICT");
+        json input = json::object();
+        if (!r.body.empty())
+        {
+            if (r.body.size() > initial_.request_max_bytes)
+                return Error(413, "REQUEST_TOO_LARGE");
+            input = json::parse(r.body);
+            if (!input.is_object())
+                return Error(400, "INVALID_PARAMETERS");
+        }
+        auto data = Dynamic(current->config);
+        json result = json::object();
+        int status = 200;
+        if (path == "/admin/config" && r.method == "PUT")
+        {
+            for (auto it = input.begin(); it != input.end(); ++it)
+            {
+                if (!data.contains(it.key()))
+                    return Error(400, "IMMUTABLE_OR_UNKNOWN_CONFIG_FIELD");
+                data[it.key()] = it.value();
+            }
+        }
+        else if (path == "/admin/config/rollback" && r.method == "POST")
+        {
+            auto v = input.at("version").get<long long>();
+            auto it = history_.find(v);
+            data = it != history_.end() ? it->second : persistence_.History(v);
+            if (data.is_null())
+                return Error(404, "CONFIG_VERSION_NOT_FOUND");
+        }
+        else
+        {
+            const std::string root = "/admin/";
+            auto rest = path.substr(root.size());
+            auto slash = rest.find('/');
+            auto collection = rest.substr(0, slash);
+            auto tail = slash == std::string::npos ? "" : rest.substr(slash + 1);
+            if (collection != "agents" && collection != "models" && collection != "upstreams")
+                return Error(404, "NOT_FOUND");
+            auto &all = data[collection];
+            const char *idfield = collection == "agents" ? "agent_id" : "name";
+            auto keyat = tail.find("/keys");
+            if (collection == "agents" && keyat != std::string::npos)
+            {
+                auto id = tail.substr(0, keyat);
+                auto a = std::find_if(all.begin(), all.end(),
+                                      [&](const json &x) { return x.at("agent_id") == id; });
+                if (a == all.end())
+                    return Error(404, "AGENT_NOT_FOUND");
+                auto keytail = tail.substr(keyat + 5);
+                auto &keys = (*a)["keys"];
+                if (keytail.empty() && r.method == "POST")
+                {
+                    const std::string key = "mg_" + RandomId(), keyid = RandomId();
+                    keys.push_back({{"key_id", keyid},
+                                    {"digest", Digest(key)},
+                                    {"enabled", true},
+                                    {"expires_at", input.value("expires_at", 0LL)},
+                                    {"created_at", UnixMillis()}});
+                    result = {{"api_key", key}, {"key_id", keyid}, {"display_once", true}};
+                    status = 201;
+                }
+                else if (!keytail.empty() && keytail.front() == '/')
+                {
+                    auto keyid = keytail.substr(1);
+                    bool rotate = false;
+                    const std::string suffix = "/rotate";
+                    if (keyid.size() > suffix.size() &&
+                        keyid.compare(keyid.size() - suffix.size(), suffix.size(), suffix) == 0)
+                    {
+                        rotate = true;
+                        keyid.resize(keyid.size() - suffix.size());
+                    }
+                    auto k = std::find_if(keys.begin(), keys.end(),
+                                          [&](const json &x) { return x.at("key_id") == keyid; });
+                    if (k == keys.end())
+                        return Error(404, "KEY_NOT_FOUND");
+                    if (rotate && r.method == "POST")
+                    {
+                        (*k)["enabled"] = false;
+                        const auto key = "mg_" + RandomId(), newid = RandomId();
+                        keys.push_back({{"key_id", newid},
+                                        {"digest", Digest(key)},
+                                        {"enabled", true},
+                                        {"expires_at", input.value("expires_at", 0LL)},
+                                        {"created_at", UnixMillis()}});
+                        result = {{"api_key", key}, {"key_id", newid}, {"display_once", true}};
+                        status = 201;
+                    }
+                    else if (r.method == "DELETE")
+                        (*k)["enabled"] = false;
+                    else if (r.method == "PUT" || r.method == "PATCH")
+                    {
+                        for (auto it = input.begin(); it != input.end(); ++it)
+                        {
+                            if (it.key() != "enabled" && it.key() != "expires_at")
+                                return Error(400, "INVALID_KEY_FIELD");
+                            (*k)[it.key()] = it.value();
+                        }
+                    }
+                    else
+                        return Error(405, "METHOD_NOT_ALLOWED");
+                }
+                else
+                    return Error(404, "NOT_FOUND");
+                (*a)["updated_at"] = UnixMillis();
+            }
+            else
+            {
+                if (tail.empty() && r.method == "POST")
+                {
+                    if (!input.contains(idfield) || !input[idfield].is_string())
+                        return Error(400, "MISSING_IDENTIFIER");
+                    const auto id = input[idfield];
+                    if (std::any_of(all.begin(), all.end(),
+                                    [&](const json &x) { return x.at(idfield) == id; }))
+                        return Error(409, "ALREADY_EXISTS");
+                    input["enabled"] = input.value("enabled", true);
+                    input["created_at"] = UnixMillis();
+                    input["updated_at"] = UnixMillis();
+                    if (collection == "agents")
+                    {
+                        if (input.contains("keys"))
+                            return Error(400, "USE_KEY_CREATION_API");
+                        input["keys"] = json::array();
+                        input["name"] = input.value("name", id.get<std::string>());
+                        input["models"] = input.value("models", json::array());
+                    }
+                    if (collection == "upstreams")
+                    {
+                        input["timeout_ms"] = input.value("timeout_ms", 60000);
+                        input["api_key_env"] = input.value("api_key_env", "");
+                    }
+                    all.push_back(input);
+                    status = 201;
+                }
+                else if (!tail.empty())
+                {
+                    auto item = std::find_if(all.begin(), all.end(),
+                                             [&](const json &x) { return x.at(idfield) == tail; });
+                    if (item == all.end())
+                        return Error(404, "NOT_FOUND");
+                    if (r.method == "DELETE")
+                        (*item)["enabled"] = false;
+                    else if (r.method == "PUT" || r.method == "PATCH")
+                    {
+                        if (input.contains(idfield) && input[idfield] != tail)
+                            return Error(400, "IDENTIFIER_IMMUTABLE");
+                        if (input.contains("keys"))
+                            return Error(400, "USE_KEY_API");
+                        for (auto it = input.begin(); it != input.end(); ++it)
+                            (*item)[it.key()] = it.value();
+                        (*item)["updated_at"] = UnixMillis();
+                    }
+                    else
+                        return Error(405, "METHOD_NOT_ALLOWED");
+                }
+                else
+                    return Error(405, "METHOD_NOT_ALLOWED");
+            }
+        }
+        auto next = Merge(initial_, data);
+        for (const auto &u : next.upstreams)
+            if (!u.api_key_env.empty() && Env(u.api_key_env).empty())
+                return Error(400, "MISSING_UPSTREAM_CREDENTIAL");
+        long long version = 0;
+        if (!persistence_.Save(Dynamic(next), current->version, version))
+            return Error(409, "CONFIG_VERSION_CONFLICT");
+        Publish(next, version);
+        result["version"] = version;
+        result["persistent"] = initial_.mysql.enabled;
+        return ok(result, status);
+    }
+    catch (const json::exception &)
+    {
+        return Error(400, "INVALID_PARAMETERS");
+    }
+    catch (const std::invalid_argument &)
+    {
+        return Error(400, "INVALID_PARAMETERS");
+    }
+    catch (const std::out_of_range &)
+    {
+        return Error(400, "INVALID_PARAMETERS");
+    }
+    catch (...)
+    {
+        return Error(503, "PERSISTENCE_UNAVAILABLE");
+    }
+}
+} // namespace modelgate

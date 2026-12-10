@@ -49,7 +49,9 @@ public:
 private:
     int efd_;                             // epoll实例
     std::vector<epoll_event> events_;     // 就绪事件数组
-    std::unordered_map<int, Channel*> channels_;            // fd -> Channel
+    std::unordered_map<int, Channel*> channels_;
+    std::unordered_map<int,uint32_t> generations_;
+    uint32_t nextGeneration_=0;            // fd -> Channel
     std::unordered_map<int, std::shared_ptr<Connection>> connections_; // 持有连接
     bool closingConnections_ = false; // loop-thread only; closeAllConnections permanently ends admission
     std::atomic<bool> stop_ {false}; //使用原子操作避免竞争

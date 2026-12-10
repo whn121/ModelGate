@@ -111,5 +111,18 @@ int main()
         assert(p.parse(b) == ParseResult::ERROR);
     }
 
+    for(const std::string bad : {"Host : x", "Host: ", "Authorization: Bearer a\r\nAuthorization: Bearer b", "X-Foo: v\x01"}) {
+        Buffer b; append(b, "GET / HTTP/1.1\r\nHost: x\r\n"+bad+"\r\n\r\n");
+        HttpProtocol p;assert(p.parse(b)==ParseResult::ERROR);
+    }
+    {
+        Buffer b;append(b,"GET / HTTP/1.1\r\nHost: x\nX-Test: y\r\n\r\n");
+        HttpProtocol p;assert(p.parse(b)==ParseResult::ERROR);
+    }
+    {
+        Buffer b;append(b,"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1048577\r\n\r\n");
+        HttpProtocol p;assert(p.parse(b)==ParseResult::ERROR);
+        auto error=std::any_cast<HttpResponse>(p.getErrorResponse().value());assert(error.status==413);
+    }
     return 0;
 }

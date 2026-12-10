@@ -1,0 +1,446 @@
+#include "Persistence.h"
+#include "RequestContext.h"
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+namespace modelgate
+{
+using json = nlohmann::json;
+Persistence::Persistence(const ModelGateConfig &c) : config_(c)
+{
+    if (c.mysql.enabled)
+        writer_ = std::thread([this] { Writer(); });
+}
+Persistence::~Persistence()
+{
+    Stop();
+    if (control_)
+        mysql_close(control_);
+    if (audit_)
+        mysql_close(audit_);
+}
+bool Persistence::Connect(MYSQL *&db)
+{
+    if (db)
+        return true;
+    db = mysql_init(nullptr);
+    if (!db)
+        return false;
+    unsigned t = config_.mysql.timeout_seconds;
+    mysql_options(db, MYSQL_OPT_CONNECT_TIMEOUT, &t);
+    mysql_options(db, MYSQL_OPT_READ_TIMEOUT, &t);
+    mysql_options(db, MYSQL_OPT_WRITE_TIMEOUT, &t);
+    const auto password = Env(config_.mysql.password_env);
+    if (!mysql_real_connect(db, config_.mysql.host.c_str(), config_.mysql.user.c_str(), password.c_str(),
+                            config_.mysql.database.c_str(), config_.mysql.port,
+                            config_.mysql.socket.empty() ? nullptr : config_.mysql.socket.c_str(), 0))
+    {
+        mysql_close(db);
+        db = nullptr;
+        ++errors_;
+        return false;
+    }
+    mysql_set_character_set(db, "utf8mb4");
+    return true;
+}
+Persistence::Rows Persistence::Execute(MYSQL *&db, const std::string &sql,
+                                       const std::vector<std::string> &params)
+{
+    if (!Connect(db))
+        throw std::runtime_error("MYSQL_UNAVAILABLE");
+    if (params.empty() && (sql == "START TRANSACTION" || sql == "COMMIT" || sql == "ROLLBACK"))
+    {
+        if (mysql_query(db, sql.c_str()))
+        {
+            ++errors_;
+            throw std::runtime_error("MYSQL_TRANSACTION_FAILED");
+        }
+        return {};
+    }
+    MYSQL_STMT *stmt = mysql_stmt_init(db);
+    if (!stmt)
+        throw std::runtime_error("MYSQL_STATEMENT_FAILED");
+    struct Guard
+    {
+        MYSQL_STMT *p;
+        ~Guard()
+        {
+            mysql_stmt_close(p);
+        }
+    } guard{stmt};
+    auto fail = [&]()
+    {
+        ++errors_;
+        throw std::runtime_error("MYSQL_QUERY_FAILED_" + std::to_string(mysql_stmt_errno(stmt)));
+    };
+    if (mysql_stmt_prepare(stmt, sql.data(), sql.size()))
+        fail();
+    std::vector<MYSQL_BIND> binds(params.size());
+    std::vector<unsigned long> sizes(params.size());
+    for (size_t i = 0; i < params.size(); ++i)
+    {
+        sizes[i] = params[i].size();
+        binds[i].buffer_type = MYSQL_TYPE_STRING;
+        binds[i].buffer = const_cast<char *>(params[i].data());
+        binds[i].buffer_length = sizes[i];
+        binds[i].length = &sizes[i];
+    }
+    if (!binds.empty() && mysql_stmt_bind_param(stmt, binds.data()))
+        fail();
+    if (mysql_stmt_execute(stmt))
+        fail();
+    MYSQL_RES *meta = mysql_stmt_result_metadata(stmt);
+    if (!meta)
+        return {};
+    struct Meta
+    {
+        MYSQL_RES *p;
+        ~Meta()
+        {
+            mysql_free_result(p);
+        }
+    } mg{meta};
+    if (mysql_stmt_store_result(stmt))
+        fail();
+    const unsigned count = mysql_num_fields(meta);
+    std::vector<std::vector<char>> buffers(count, std::vector<char>(1024));
+    std::vector<MYSQL_BIND> results(count);
+    std::vector<unsigned long> lengths(count);
+    std::unique_ptr<bool[]> nulls(new bool[count]);
+    for (unsigned i = 0; i < count; ++i)
+    {
+        results[i].buffer_type = MYSQL_TYPE_STRING;
+        results[i].buffer = buffers[i].data();
+        results[i].buffer_length = buffers[i].size();
+        results[i].length = &lengths[i];
+        results[i].is_null = &nulls[i];
+    }
+    if (mysql_stmt_bind_result(stmt, results.data()))
+        fail();
+    Rows rows;
+    for (;;)
+    {
+        const int rc = mysql_stmt_fetch(stmt);
+        if (rc == MYSQL_NO_DATA)
+            break;
+        if (rc != 0 && rc != MYSQL_DATA_TRUNCATED)
+            fail();
+        std::vector<std::string> row;
+        for (unsigned i = 0; i < count; ++i)
+        {
+            if (nulls[i])
+            {
+                row.emplace_back();
+                continue;
+            }
+            if (lengths[i] > 4 * 1024 * 1024)
+                throw std::runtime_error("MYSQL_RESULT_TOO_LARGE");
+            std::string v(lengths[i], '\0');
+            MYSQL_BIND col{};
+            col.buffer_type = MYSQL_TYPE_STRING;
+            col.buffer = v.data();
+            col.buffer_length = v.size();
+            if (mysql_stmt_fetch_column(stmt, &col, i, 0))
+                fail();
+            row.push_back(std::move(v));
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+json Persistence::Load()
+{
+    if (!config_.mysql.enabled)
+        return nullptr;
+    std::lock_guard<std::mutex> g(control_mutex_);
+    try
+    {
+        auto r = Execute(control_, "SELECT version,configuration FROM control_state WHERE id=1");
+        if (r.empty())
+            return nullptr;
+        return {{"version", std::stoll(r[0][0])}, {"configuration", json::parse(r[0][1])}};
+    }
+    catch (...)
+    {
+        if (control_)
+        {
+            mysql_close(control_);
+            control_ = nullptr;
+        }
+        throw;
+    }
+}
+bool Persistence::Save(const json &root, long long expected, long long &version)
+{
+    if (!config_.mysql.enabled)
+    {
+        version = expected + 1;
+        return true;
+    }
+    std::lock_guard<std::mutex> g(control_mutex_);
+    try
+    {
+        Execute(control_, "START TRANSACTION");
+        // A singleton row exists before optimistic updates; concurrent bootstrap is serialized by its PK.
+        Execute(control_, "INSERT IGNORE INTO control_state(id,version,configuration) VALUES(1,0,?)",
+                {root.dump()});
+        auto r = Execute(control_, "SELECT version FROM control_state WHERE id=1 FOR UPDATE");
+        if (r.empty() || std::stoll(r[0][0]) != expected)
+        {
+            Execute(control_, "ROLLBACK");
+            return false;
+        }
+        version = expected + 1;
+        Execute(control_, "UPDATE control_state SET version=?,configuration=? WHERE id=1",
+                {std::to_string(version), root.dump()});
+        Execute(control_, "INSERT INTO config_history(version,configuration) VALUES(?,?)",
+                {std::to_string(version), root.dump()});
+        auto removeAbsent =
+            [&](const std::string &table, const std::string &field, const std::vector<std::string> &ids)
+        {
+            std::string sql = "DELETE FROM " + table;
+            if (!ids.empty())
+            {
+                sql += " WHERE " + field + " NOT IN (";
+                for (size_t i = 0; i < ids.size(); ++i)
+                    sql += (i ? ",?" : "?");
+                sql += ")";
+            }
+            Execute(control_, sql, ids);
+        };
+        std::vector<std::string> agents, keys, models, upstreams;
+        for (const auto &a : root.at("agents"))
+        {
+            agents.push_back(a.at("agent_id"));
+            for (const auto &k : a.at("keys"))
+                keys.push_back(k.at("key_id"));
+        }
+        for (const auto &m : root.at("models"))
+            models.push_back(m.at("name"));
+        for (const auto &u : root.at("upstreams"))
+            upstreams.push_back(u.at("name"));
+        removeAbsent("agent_api_keys", "key_id", keys);
+        removeAbsent("agents", "agent_id", agents);
+        removeAbsent("models", "model_name", models);
+        removeAbsent("upstreams", "upstream_id", upstreams);
+        for (const auto &a : root.at("agents"))
+        {
+            Execute(control_,
+                    "INSERT INTO agents(agent_id,configuration) VALUES(?,?) ON DUPLICATE KEY UPDATE "
+                    "configuration=VALUES(configuration)",
+                    {a.at("agent_id"), a.dump()});
+            for (const auto &k : a.at("keys"))
+                Execute(control_,
+                        "INSERT INTO agent_api_keys(key_id,agent_id,key_digest,enabled,expires_at) "
+                        "VALUES(?,?,?,?,NULLIF(?,0)) ON DUPLICATE KEY UPDATE "
+                        "agent_id=VALUES(agent_id),key_digest=VALUES(key_digest),enabled=VALUES(enabled),"
+                        "expires_at=VALUES(expires_at)",
+                        {k.at("key_id"), a.at("agent_id"), k.at("digest"),
+                         k.value("enabled", true) ? "1" : "0", std::to_string(k.value("expires_at", 0LL))});
+        }
+        for (const auto &m : root.at("models"))
+            Execute(control_,
+                    "INSERT INTO models(model_name,configuration) VALUES(?,?) ON DUPLICATE KEY UPDATE "
+                    "configuration=VALUES(configuration)",
+                    {m.at("name"), m.dump()});
+        for (const auto &u : root.at("upstreams"))
+            Execute(control_,
+                    "INSERT INTO upstreams(upstream_id,model_name,configuration) VALUES(?,?,?) ON DUPLICATE "
+                    "KEY UPDATE model_name=VALUES(model_name),configuration=VALUES(configuration)",
+                    {u.at("name"), u.at("model"), u.dump()});
+        Execute(control_, "DELETE FROM config_history WHERE version < ?", {std::to_string(version - 63)});
+        Execute(control_, "COMMIT");
+        return true;
+    }
+    catch (...)
+    {
+        if (control_)
+        {
+            mysql_close(control_);
+            control_ = nullptr;
+        }
+        throw;
+    }
+}
+json Persistence::History(long long v)
+{
+    if (!config_.mysql.enabled)
+        throw std::runtime_error("PERSISTENCE_DISABLED");
+    std::lock_guard<std::mutex> g(control_mutex_);
+    try
+    {
+        auto r = Execute(control_, "SELECT configuration FROM config_history WHERE version=?",
+                         {std::to_string(v)});
+        return r.empty() ? json(nullptr) : json::parse(r[0][0]);
+    }
+    catch (...)
+    {
+        if (control_)
+        {
+            mysql_close(control_);
+            control_ = nullptr;
+        }
+        throw;
+    }
+}
+json Persistence::Query(bool usage, long long from, long long to, int limit, int offset)
+{
+    if (!config_.mysql.enabled)
+        throw std::runtime_error("PERSISTENCE_DISABLED");
+    std::lock_guard<std::mutex> g(control_mutex_);
+    try
+    {
+        const std::string sql = usage ? "SELECT "
+                                        "request_id,agent_id,model,input_tokens,output_tokens,total_tokens,"
+                                        "usage_source,created_at FROM usage_records WHERE created_at>=? AND "
+                                        "created_at<=? ORDER BY created_at,request_id LIMIT ? OFFSET ?"
+                                      : "SELECT record FROM request_audits WHERE request_time>=? AND "
+                                        "request_time<=? ORDER BY request_time,request_id LIMIT ? OFFSET ?";
+        auto rows = Execute(
+            control_, sql,
+            {std::to_string(from), std::to_string(to), std::to_string(limit), std::to_string(offset)});
+        json out = json::array();
+        for (const auto &row : rows)
+        {
+            if (!usage)
+                out.push_back(json::parse(row[0]));
+            else
+            {
+                auto num = [](const std::string &x) -> json
+                { return x.empty() ? json(nullptr) : json(std::stoll(x)); };
+                out.push_back({{"request_id", row[0]},
+                               {"agent_id", row[1]},
+                               {"model", row[2]},
+                               {"input_tokens", num(row[3])},
+                               {"output_tokens", num(row[4])},
+                               {"total_tokens", num(row[5])},
+                               {"usage_source", row[6]},
+                               {"created_at", std::stoll(row[7])}});
+            }
+        }
+        return out;
+    }
+    catch (...)
+    {
+        if (control_)
+        {
+            mysql_close(control_);
+            control_ = nullptr;
+        }
+        throw;
+    }
+}
+void Persistence::Enqueue(json record)
+{
+    if (!config_.mysql.enabled)
+        return;
+    std::lock_guard<std::mutex> g(queue_mutex_);
+    if (stopped_ || queue_.size() >= static_cast<size_t>(config_.audit_queue))
+    {
+        ++dropped_;
+        return;
+    }
+    queue_.push_back(std::move(record));
+    cv_.notify_one();
+}
+void Persistence::Writer()
+{
+    for (;;)
+    {
+        std::vector<json> batch;
+        {
+            std::unique_lock<std::mutex> g(queue_mutex_);
+            cv_.wait_for(g, std::chrono::milliseconds(50), [this] { return stopped_ || !queue_.empty(); });
+            if (stopped_ && (queue_.empty() || std::chrono::steady_clock::now() >= stop_deadline_))
+            {
+                dropped_ += queue_.size();
+                queue_.clear();
+                break;
+            }
+            while (!queue_.empty() && batch.size() < static_cast<size_t>(config_.audit_batch))
+            {
+                batch.push_back(std::move(queue_.front()));
+                queue_.pop_front();
+            }
+        }
+        if (batch.empty())
+            continue;
+        bool success = false;
+        for (int attempt = 0; attempt <= config_.audit_retries; ++attempt)
+        {
+            try
+            {
+                Execute(audit_, "START TRANSACTION");
+                for (const auto &r : batch)
+                {
+                    Execute(audit_,
+                            "INSERT INTO "
+                            "request_audits(request_id,request_time,agent_id,model,http_status,state,record) "
+                            "VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE request_id=VALUES(request_id)",
+                            {r.at("request_id"), std::to_string(r.at("request_time").get<long long>()),
+                             r.at("agent_id"), r.at("model"), std::to_string(r.at("http_status").get<int>()),
+                             r.at("state"), r.dump()});
+                    const auto u = r.at("usage");
+                    auto token = [&](const char *key)
+                    {
+                        return u.is_object() && u.contains(key) ? std::to_string(u.at(key).get<long long>())
+                                                                : "";
+                    };
+                    Execute(
+                        audit_,
+                        "INSERT INTO "
+                        "usage_records(request_id,agent_id,model,input_tokens,output_tokens,total_tokens,"
+                        "usage_source,created_at) VALUES(?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),?,?) "
+                        "ON DUPLICATE KEY UPDATE request_id=VALUES(request_id)",
+                        {r.at("request_id"), r.at("agent_id"), r.at("model"), token("prompt_tokens"),
+                         token("completion_tokens"), token("total_tokens"),
+                         u.is_object() ? "upstream" : "unavailable",
+                         std::to_string(r.at("request_time").get<long long>())});
+                }
+                Execute(audit_, "COMMIT");
+                written_ += batch.size();
+                success = true;
+                break;
+            }
+            catch (...)
+            {
+                ++failed_;
+                if (audit_)
+                {
+                    mysql_close(audit_);
+                    audit_ = nullptr;
+                }
+            }
+            std::unique_lock<std::mutex> g(queue_mutex_);
+            if (stopped_ && std::chrono::steady_clock::now() >= stop_deadline_)
+                break;
+            cv_.wait_for(g, std::chrono::milliseconds(100 * (attempt + 1)));
+        }
+        if (!success)
+            dropped_ += batch.size();
+    }
+}
+void Persistence::Stop()
+{
+    {
+        std::lock_guard<std::mutex> g(queue_mutex_);
+        if (stopped_)
+            return;
+        stopped_ = true;
+        stop_deadline_ =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(config_.audit_shutdown_ms);
+        cv_.notify_all();
+    }
+    if (writer_.joinable())
+        writer_.join();
+}
+json Persistence::Stats() const
+{
+    std::lock_guard<std::mutex> g(queue_mutex_);
+    return {{"audit_queue_size", queue_.size()},
+            {"audit_write_success_total", written_.load()},
+            {"audit_write_failed_total", failed_.load()},
+            {"audit_dropped_total", dropped_.load()},
+            {"mysql_connection_errors_total", errors_.load()}};
+}
+} // namespace modelgate

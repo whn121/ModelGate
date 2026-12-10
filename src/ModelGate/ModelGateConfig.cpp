@@ -5,219 +5,446 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <functional>
+#include <limits>
 #include <set>
 #include <string>
 
 namespace modelgate
 {
-    using json = nlohmann::json;
+using json = nlohmann::json;
 
-    namespace
+namespace
+{
+bool valid_url(const std::string &url)
+{
+    const std::string http = "http://";
+    const std::string https = "https://";
+    std::string rest;
+    if (url.rfind(http, 0) == 0)
+        rest = url.substr(http.size());
+    else if (url.rfind(https, 0) == 0)
+        rest = url.substr(https.size());
+    else
+        return false;
+    if (rest.empty() || rest.front() == '/')
+        return false;
+
+    const auto authority_end = rest.find_first_of("/?#");
+    const std::string authority = rest.substr(0, authority_end);
+    if (authority.empty() || authority.find('@') != std::string::npos)
+        return false;
+
+    std::string host;
+    std::string port;
+    if (authority.front() == '[')
     {
-        bool valid_url(const std::string& url)
+        const auto close = authority.find(']');
+        if (close == std::string::npos || close == 1)
+            return false;
+        host = authority.substr(1, close - 1);
+        if (close + 1 < authority.size())
         {
-            const std::string http = "http://";
-            const std::string https = "https://";
-            std::string rest;
-            if (url.rfind(http, 0) == 0) rest = url.substr(http.size());
-            else if (url.rfind(https, 0) == 0) rest = url.substr(https.size());
-            else return false;
-            if (rest.empty() || rest.front() == '/') return false;
-
-            const auto authority_end = rest.find_first_of("/?#");
-            const std::string authority = rest.substr(0, authority_end);
-            if (authority.empty() || authority.find('@') != std::string::npos)
+            if (authority[close + 1] != ':')
                 return false;
-
-            std::string host;
-            std::string port;
-            if (authority.front() == '[')
-            {
-                const auto close = authority.find(']');
-                if (close == std::string::npos || close == 1) return false;
-                host = authority.substr(1, close - 1);
-                if (close + 1 < authority.size())
-                {
-                    if (authority[close + 1] != ':') return false;
-                    port = authority.substr(close + 2);
-                }
-            }
-            else
-            {
-                const auto colon = authority.rfind(':');
-                if (colon == std::string::npos)
-                {
-                    host = authority;
-                }
-                else
-                {
-                    host = authority.substr(0, colon);
-                    port = authority.substr(colon + 1);
-                    if (port.empty()) return false;
-                }
-            }
-            if (host.empty()) return false;
-            if (std::any_of(host.begin(), host.end(), [](unsigned char c) {
-                    return std::isspace(c) != 0 || c == '/' || c == '?' || c == '#';
-                })) return false;
-            if (authority.front() != '[' && host.find(':') != std::string::npos)
-                return false;
-            if (!port.empty())
-            {
-                if (!std::all_of(port.begin(), port.end(), [](unsigned char c) {
-                        return std::isdigit(c) != 0;
-                    })) return false;
-                const int value = std::stoi(port);
-                if (value <= 0 || value > 65535) return false;
-            }
-            return true;
+            port = authority.substr(close + 2);
         }
     }
-
-    bool ValidateConfig(const ModelGateConfig& cfg, std::string& error)
+    else
     {
-        if (cfg.listen_host.empty())
+        const auto colon = authority.rfind(':');
+        if (colon == std::string::npos)
         {
-            error = "INVALID_LISTEN_HOST";
-            return false;
+            host = authority;
         }
-        if (cfg.listen_port <= 0 || cfg.listen_port > 65535)
+        else
         {
-            error = "INVALID_LISTEN_PORT";
-            return false;
-        }
-        if (cfg.io_threads < 1 || cfg.io_threads > 256 ||
-            cfg.work_threads < 1 || cfg.work_threads > 256)
-        {
-            error = "INVALID_THREAD_COUNT";
-            return false;
-        }
-        if (cfg.health_interval_ms < 200 || cfg.health_interval_ms > 3600000)
-        {
-            error = "INVALID_HEALTH_INTERVAL";
-            return false;
-        }
-        if (cfg.rpm_limit < 0 || cfg.tpm_limit < 0 || cfg.max_concurrency < 0)
-        {
-            error = "INVALID_LIMIT";
-            return false;
-        }
-        if (cfg.upstreams.empty())
-        {
-            error = "NO_UPSTREAMS";
-            return false;
-        }
-        std::set<std::string> names;
-        for (const auto& u : cfg.upstreams)
-        {
-            if (u.name.empty() || u.model.empty() || u.base_url.empty() ||
-                u.timeout_ms <= 0 || u.timeout_ms > 3600000)
-            {
-                error = "INVALID_UPSTREAM";
+            host = authority.substr(0, colon);
+            port = authority.substr(colon + 1);
+            if (port.empty())
                 return false;
-            }
-            if (!valid_url(u.base_url))
+        }
+    }
+    if (host.empty())
+        return false;
+    if (std::any_of(host.begin(), host.end(),
+                    [](unsigned char c) { return std::isspace(c) != 0 || c == '/' || c == '?' || c == '#'; }))
+        return false;
+    if (authority.front() != '[' && host.find(':') != std::string::npos)
+        return false;
+    if (!port.empty())
+    {
+        if (!std::all_of(port.begin(), port.end(), [](unsigned char c) { return std::isdigit(c) != 0; }))
+            return false;
+        const int value = std::stoi(port);
+        if (value <= 0 || value > 65535)
+            return false;
+    }
+    return true;
+}
+} // namespace
+
+Limits ReadLimits(const json &j, Limits d)
+{
+    if (!j.is_object())
+        throw std::invalid_argument("INVALID_LIMITS");
+    for (auto field : {"rpm", "tpm", "concurrency"})
+        if (j.contains(field) &&
+            (!j[field].is_number_integer() || j[field] < 0 || j[field] > std::numeric_limits<int>::max()))
+            throw std::invalid_argument("INVALID_LIMITS");
+    d.rpm = j.value("rpm", d.rpm);
+    d.tpm = j.value("tpm", d.tpm);
+    d.concurrency = j.value("concurrency", d.concurrency);
+    if (d.rpm < 0 || d.tpm < 0 || d.concurrency < 0)
+        throw std::invalid_argument("INVALID_LIMITS");
+    return d;
+}
+bool ValidateConfig(const ModelGateConfig &c, std::string &error)
+{
+    auto bad = [&](const char *e)
+    {
+        error = e;
+        return false;
+    };
+    if (c.listen_host.empty())
+        return bad("INVALID_LISTEN_HOST");
+    if (c.listen_port < 1 || c.listen_port > 65535)
+        return bad("INVALID_LISTEN_PORT");
+    if (c.io_threads < 1 || c.io_threads > 256 || c.work_threads < 1 || c.work_threads > 256 ||
+        c.stream_threads < 1 || c.stream_threads > 256)
+        return bad("INVALID_THREAD_COUNT");
+    if (c.health_interval_ms < 200 || c.health_interval_ms > 3600000)
+        return bad("INVALID_HEALTH_INTERVAL");
+    if (c.rpm_limit < 0 || c.tpm_limit < 0 || c.max_concurrency < 0)
+        return bad("INVALID_LIMIT");
+    if (c.work_queue < 1 || c.stream_queue < 1 || c.work_queue > 65536 || c.stream_queue > 65536 ||
+        c.queue_timeout_ms < 1 || c.request_timeout_ms < 1 || c.request_timeout_ms > 3600000 ||
+        c.slow_client_timeout_ms < 1)
+        return bad("INVALID_QUEUE_TIMEOUT");
+    if (c.request_max_bytes < 1 || c.request_max_bytes > 1024 * 1024 || c.response_max_bytes < 1024 ||
+        c.response_max_bytes > 64 * 1024 * 1024 || c.send_high_bytes < 16384 ||
+        c.send_high_bytes > 8 * 1024 * 1024)
+        return bad("INVALID_BUFFER_LIMIT");
+    if (c.retry_attempts < 1 || c.retry_attempts > 8 || c.circuit_failures < 1 || c.circuit_open_ms < 200 ||
+        c.half_open_probes < 1 || c.half_open_probes > 16)
+        return bad("INVALID_CIRCUIT");
+    if (c.redis.port < 1 || c.redis.port > 65535 || c.redis.db < 0 || c.redis.db > 15 ||
+        c.redis.prefix.empty() ||
+        c.redis.prefix.find_first_not_of(
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos ||
+        c.redis.timeout_ms < 10 || c.redis.timeout_ms > 2000 || c.redis.lease_ms < 1000 ||
+        c.redis.lease_ms > 60000)
+        return bad("INVALID_REDIS");
+    if (c.mysql.port < 1 || c.mysql.port > 65535 || c.mysql.timeout_seconds < 1 ||
+        c.mysql.timeout_seconds > 10 || c.mysql.database.empty())
+        return bad("INVALID_MYSQL");
+    if (c.audit_queue < 1 || c.audit_queue > 1000000 || c.audit_batch < 1 || c.audit_batch > 1000 ||
+        c.audit_retries < 0 || c.audit_retries > 10 || c.audit_shutdown_ms < 0 || c.audit_shutdown_ms > 60000)
+        return bad("INVALID_AUDIT");
+    if (c.log_path.empty() || (c.log_level != "INFO" && c.log_level != "WARN" && c.log_level != "ERROR"))
+        return bad("INVALID_LOGGING");
+    if (c.upstreams.empty())
+        return bad("NO_UPSTREAMS");
+    std::set<std::string> names;
+    auto id = [](const std::string &v)
+    {
+        return !v.empty() && v.size() <= 128 &&
+               v.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-:/") ==
+                   std::string::npos;
+    };
+    for (const auto &u : c.upstreams)
+    {
+        if (!id(u.name) || !id(u.model) || u.timeout_ms <= 0 || u.timeout_ms > 3600000)
+            return bad("INVALID_UPSTREAM");
+        if (!valid_url(u.base_url) || u.base_url.find_first_of("\r\n\t ?#") != std::string::npos)
+            return bad("INVALID_UPSTREAM_URL");
+        if (!names.insert(u.name).second)
+            return bad("DUPLICATE_UPSTREAM_NAME");
+    }
+    try
+    {
+        std::function<bool(const json &)> secret = [](const json &) { return false; };
+        secret = [&](const json &value)
+        {
+            if (value.is_object())
+                for (auto it = value.begin(); it != value.end(); ++it)
+                {
+                    if (it.key() == "api_key" || it.key() == "password" || it.key() == "authorization" ||
+                        it.key() == "secret")
+                        return true;
+                    if (secret(it.value()))
+                        return true;
+                }
+            if (value.is_array())
+                for (const auto &v : value)
+                    if (secret(v))
+                        return true;
+            return false;
+        };
+        if (secret(c.agents) || secret(c.models))
+            return bad("PLAINTEXT_CREDENTIAL_FORBIDDEN");
+        if (!c.agents.is_array() || !c.models.is_array())
+            return bad("INVALID_METADATA");
+        names.clear();
+        std::set<std::string> digests, key_ids;
+        for (const auto &a : c.agents)
+        {
+            if (!id(a.at("agent_id").get<std::string>()) ||
+                !names.insert(a.at("agent_id").get<std::string>()).second || a.value("name", "").size() > 256)
+                return bad("INVALID_AGENT");
+            (void)a.value("enabled", true);
+            ReadLimits(a.value("limits", json::object()), c.agent_defaults);
+            if (!a.at("models").is_array() || !a.at("keys").is_array())
+                return bad("INVALID_AGENT");
+            for (const auto &m : a.at("models"))
+                if (!m.is_string() || !id(m.get<std::string>()))
+                    return bad("INVALID_AGENT_MODELS");
+            if (a.contains("model_limits") && !a["model_limits"].is_object())
+                return bad("INVALID_MODEL_LIMITS");
+            if (a.contains("model_limits"))
+                for (auto it = a["model_limits"].begin(); it != a["model_limits"].end(); ++it)
+                    ReadLimits(it.value());
+            for (const auto &k : a.at("keys"))
             {
-                error = "INVALID_UPSTREAM_URL";
-                return false;
-            }
-            if (!names.insert(u.name).second)
-            {
-                error = "DUPLICATE_UPSTREAM_NAME";
-                return false;
+                const auto d = k.at("digest").get<std::string>();
+                if (!id(k.at("key_id").get<std::string>()) ||
+                    !key_ids.insert(k.at("key_id").get<std::string>()).second || d.size() != 64 ||
+                    d.find_first_not_of("0123456789abcdef") != std::string::npos || !digests.insert(d).second)
+                    return bad("INVALID_KEY_DIGEST");
+                (void)k.value("enabled", true);
+                if (k.contains("expires_at") &&
+                    (!k["expires_at"].is_number_integer() || k["expires_at"] < 0 ||
+                     k["expires_at"] > std::numeric_limits<long long>::max()))
+                    return bad("INVALID_KEY_EXPIRY");
             }
         }
+        names.clear();
+        for (const auto &m : c.models)
+        {
+            const auto name = m.at("name").get<std::string>();
+            if (!id(name) || !names.insert(name).second)
+                return bad("INVALID_MODEL");
+            (void)m.value("enabled", true);
+        }
+    }
+    catch (...)
+    {
+        return bad("INVALID_METADATA");
+    }
+    return true;
+}
+bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
+{
+    try
+    {
+        // Reject narrowing, floating-point coercion and overflow before typed extraction.
+        const std::set<std::string> integer_fields = {"port",
+                                                      "io_threads",
+                                                      "work_threads",
+                                                      "stream_threads",
+                                                      "work_queue",
+                                                      "stream_queue",
+                                                      "queue_timeout_ms",
+                                                      "health_interval_ms",
+                                                      "rpm_limit",
+                                                      "tpm_limit",
+                                                      "max_concurrency",
+                                                      "request_timeout_ms",
+                                                      "slow_client_timeout_ms",
+                                                      "request_max_bytes",
+                                                      "response_max_bytes",
+                                                      "send_high_bytes",
+                                                      "retry_attempts",
+                                                      "circuit_failures",
+                                                      "circuit_open_ms",
+                                                      "half_open_probes",
+                                                      "db",
+                                                      "timeout_ms",
+                                                      "lease_ms",
+                                                      "timeout_seconds",
+                                                      "queue",
+                                                      "batch",
+                                                      "retries",
+                                                      "shutdown_ms"};
+        std::function<void(const json &)> check = [&](const json &v)
+        {
+            if (v.is_array())
+            {
+                for (const auto &e : v)
+                    check(e);
+                return;
+            }
+            if (!v.is_object())
+                return;
+            for (auto it = v.begin(); it != v.end(); ++it)
+            {
+                if (integer_fields.count(it.key()) &&
+                    (!it->is_number_integer() || *it < std::numeric_limits<int>::min() ||
+                     *it > std::numeric_limits<int>::max()))
+                    throw std::invalid_argument("INVALID_CONFIG_INTEGER");
+                check(it.value());
+            }
+        };
+        check(r);
+        ModelGateConfig c;
+        const auto &l = r.at("listen");
+        c.listen_host = l.value("host", c.listen_host);
+        c.listen_port = l.value("port", c.listen_port);
+        c.io_threads = l.value("io_threads", c.io_threads);
+        c.work_threads = l.value("work_threads", c.work_threads);
+        c.stream_threads = l.value("stream_threads", c.stream_threads);
+        c.work_queue = l.value("work_queue", c.work_queue);
+        c.stream_queue = l.value("stream_queue", c.stream_queue);
+        c.queue_timeout_ms = l.value("queue_timeout_ms", c.queue_timeout_ms);
+        c.health_interval_ms = l.value("health_interval_ms", c.health_interval_ms);
+        c.rpm_limit = l.value("rpm_limit", 0);
+        c.tpm_limit = l.value("tpm_limit", 0);
+        c.max_concurrency = l.value("max_concurrency", 0);
+        const auto t = r.value("traffic", json::object());
+        c.request_timeout_ms = t.value("request_timeout_ms", c.request_timeout_ms);
+        c.slow_client_timeout_ms = t.value("slow_client_timeout_ms", c.slow_client_timeout_ms);
+        c.request_max_bytes = t.value("request_max_bytes", c.request_max_bytes);
+        c.response_max_bytes = t.value("response_max_bytes", c.response_max_bytes);
+        c.send_high_bytes = t.value("send_high_bytes", c.send_high_bytes);
+        c.retry_http_errors = t.value("retry_http_errors", false);
+        c.retry_attempts = t.value("retry_attempts", c.retry_attempts);
+        c.circuit_failures = t.value("circuit_failures", c.circuit_failures);
+        c.circuit_open_ms = t.value("circuit_open_ms", c.circuit_open_ms);
+        c.half_open_probes = t.value("half_open_probes", c.half_open_probes);
+        auto logging = r.value("logging", json::object());
+        c.log_path = logging.value("path", c.log_path);
+        c.log_level = logging.value("level", c.log_level);
+        c.agent_defaults = ReadLimits(t.value("agent_defaults", json::object()));
+        const auto a = r.value("auth", json::object());
+        c.auth_enabled = a.value("enabled", true);
+        c.admin_key_env = a.value("admin_key_env", c.admin_key_env);
+        c.agents = r.value("agents", json::array());
+        c.models = r.value("models", json::array());
+        for (const auto &u : r.at("upstreams"))
+            c.upstreams.push_back({u.at("name"), u.at("model"), u.at("base_url"), u.value("api_key_env", ""),
+                                   u.value("timeout_ms", 60000L), u.value("enabled", true)});
+        const auto redis = r.value("redis", json::object());
+        c.redis.enabled = redis.value("enabled", false);
+        c.redis.host = redis.value("host", c.redis.host);
+        c.redis.port = redis.value("port", c.redis.port);
+        c.redis.db = redis.value("db", 0);
+        c.redis.prefix = redis.value("prefix", c.redis.prefix);
+        c.redis.password_env = redis.value("password_env", "");
+        c.redis.timeout_ms = redis.value("timeout_ms", c.redis.timeout_ms);
+        c.redis.lease_ms = redis.value("lease_ms", c.redis.lease_ms);
+        if (redis.value("failure_policy", std::string("deny")) != "deny")
+            throw std::invalid_argument("REDIS_FAILURE_POLICY_MUST_DENY");
+        const auto db = r.value("mysql", json::object());
+        c.mysql.enabled = db.value("enabled", false);
+        c.mysql.host = db.value("host", c.mysql.host);
+        c.mysql.port = db.value("port", c.mysql.port);
+        c.mysql.user = db.value("user", c.mysql.user);
+        c.mysql.password_env = db.value("password_env", c.mysql.password_env);
+        c.mysql.database = db.value("database", c.mysql.database);
+        c.mysql.socket = db.value("socket", "");
+        c.mysql.timeout_seconds = db.value("timeout_seconds", c.mysql.timeout_seconds);
+        const auto audit = r.value("audit", json::object());
+        c.audit_queue = audit.value("queue", c.audit_queue);
+        c.audit_batch = audit.value("batch", c.audit_batch);
+        c.audit_retries = audit.value("retries", c.audit_retries);
+        c.audit_shutdown_ms = audit.value("shutdown_ms", c.audit_shutdown_ms);
+        if (!ValidateConfig(c, error))
+            return false;
+        out = std::move(c);
         return true;
     }
-
-    bool LoadConfig(const std::string& path, ModelGateConfig& out, std::string& error)
+    catch (...)
     {
-        try
-        {
-            std::ifstream in(path);
-            if (!in) { error = "CONFIG_NOT_FOUND"; return false; }
-            json root;
-            in >> root;
-            if (!root.is_object()) { error = "CONFIG_NOT_OBJECT"; return false; }
-
-            const auto& listen = root.at("listen");
-            out.listen_host = listen.value("host", out.listen_host);
-            out.listen_port = listen.value("port", out.listen_port);
-            out.io_threads = listen.value("io_threads", out.io_threads);
-            out.work_threads = listen.value("work_threads", out.work_threads);
-            out.health_interval_ms = listen.value("health_interval_ms", out.health_interval_ms);
-            out.rpm_limit = listen.value("rpm_limit", out.rpm_limit);
-            out.tpm_limit = listen.value("tpm_limit", out.tpm_limit);
-            out.max_concurrency = listen.value("max_concurrency", out.max_concurrency);
-
-            if (out.listen_host.empty())
-            {
-                error = "INVALID_LISTEN_HOST";
-                return false;
-            }
-            if (out.io_threads < 1 || out.io_threads > 256 ||
-                out.work_threads < 1 || out.work_threads > 256)
-            {
-                error = "INVALID_THREAD_COUNT";
-                return false;
-            }
-            if (out.health_interval_ms < 200 || out.health_interval_ms > 3600000)
-            {
-                error = "INVALID_HEALTH_INTERVAL";
-                return false;
-            }
-            if (out.rpm_limit < 0 || out.tpm_limit < 0 || out.max_concurrency < 0)
-            {
-                error = "INVALID_LIMIT";
-                return false;
-            }
-
-            const auto& upstreams = root.at("upstreams");
-            if (!upstreams.is_array() || upstreams.empty())
-            {
-                error = "NO_UPSTREAMS";
-                return false;
-            }
-            out.upstreams.clear();
-            std::set<std::string> names;
-            for (const auto& item : upstreams)
-            {
-                UpstreamConfig u;
-                u.name = item.at("name").get<std::string>();
-                u.model = item.at("model").get<std::string>();
-                u.base_url = item.at("base_url").get<std::string>();
-                u.api_key_env = item.value("api_key_env", "");
-                u.timeout_ms = item.value("timeout_ms", 60000);
-                u.enabled = item.value("enabled", true);
-                if (u.name.empty() || u.model.empty() || u.base_url.empty() ||
-                    u.timeout_ms <= 0 || u.timeout_ms > 3600000)
-                {
-                    error = "INVALID_UPSTREAM";
-                    return false;
-                }
-                if (!valid_url(u.base_url))
-                {
-                    error = "INVALID_UPSTREAM_URL";
-                    return false;
-                }
-                if (!names.insert(u.name).second)
-                {
-                    error = "DUPLICATE_UPSTREAM_NAME";
-                    return false;
-                }
-                out.upstreams.push_back(std::move(u));
-            }
-            if (out.listen_port <= 0 || out.listen_port > 65535)
-            {
-                error = "INVALID_LISTEN_PORT";
-                return false;
-            }
-            return true;
-        }
-        catch (const std::exception& e)
-        {
-            error = std::string("CONFIG_PARSE_ERROR: ") + e.what();
-            return false;
-        }
+        error = "CONFIG_PARSE_ERROR";
+        return false;
     }
 }
+bool LoadConfig(const std::string &p, ModelGateConfig &out, std::string &error)
+{
+    try
+    {
+        std::ifstream f(p);
+        if (!f)
+        {
+            error = "CONFIG_NOT_FOUND";
+            return false;
+        }
+        json r;
+        f >> r;
+        return ParseConfig(r, out, error);
+    }
+    catch (...)
+    {
+        error = "CONFIG_PARSE_ERROR";
+        return false;
+    }
+}
+json ConfigJson(const ModelGateConfig &c)
+{
+    json u = json::array();
+    for (const auto &v : c.upstreams)
+        u.push_back({{"name", v.name},
+                     {"model", v.model},
+                     {"base_url", v.base_url},
+                     {"api_key_env", v.api_key_env},
+                     {"timeout_ms", v.timeout_ms},
+                     {"enabled", v.enabled}});
+    return {{"listen",
+             {{"host", c.listen_host},
+              {"port", c.listen_port},
+              {"io_threads", c.io_threads},
+              {"work_threads", c.work_threads},
+              {"stream_threads", c.stream_threads},
+              {"work_queue", c.work_queue},
+              {"stream_queue", c.stream_queue},
+              {"queue_timeout_ms", c.queue_timeout_ms},
+              {"health_interval_ms", c.health_interval_ms},
+              {"rpm_limit", c.rpm_limit},
+              {"tpm_limit", c.tpm_limit},
+              {"max_concurrency", c.max_concurrency}}},
+            {"traffic",
+             {{"request_timeout_ms", c.request_timeout_ms},
+              {"slow_client_timeout_ms", c.slow_client_timeout_ms},
+              {"request_max_bytes", c.request_max_bytes},
+              {"response_max_bytes", c.response_max_bytes},
+              {"send_high_bytes", c.send_high_bytes},
+              {"retry_http_errors", c.retry_http_errors},
+              {"retry_attempts", c.retry_attempts},
+              {"circuit_failures", c.circuit_failures},
+              {"circuit_open_ms", c.circuit_open_ms},
+              {"half_open_probes", c.half_open_probes},
+              {"agent_defaults",
+               {{"rpm", c.agent_defaults.rpm},
+                {"tpm", c.agent_defaults.tpm},
+                {"concurrency", c.agent_defaults.concurrency}}}}},
+            {"logging", {{"path", c.log_path}, {"level", c.log_level}}},
+            {"auth", {{"enabled", c.auth_enabled}, {"admin_key_env", c.admin_key_env}}},
+            {"agents", c.agents},
+            {"models", c.models},
+            {"upstreams", u},
+            {"redis",
+             {{"enabled", c.redis.enabled},
+              {"host", c.redis.host},
+              {"port", c.redis.port},
+              {"db", c.redis.db},
+              {"prefix", c.redis.prefix},
+              {"password_env", c.redis.password_env},
+              {"timeout_ms", c.redis.timeout_ms},
+              {"lease_ms", c.redis.lease_ms},
+              {"failure_policy", "deny"}}},
+            {"mysql",
+             {{"enabled", c.mysql.enabled},
+              {"host", c.mysql.host},
+              {"port", c.mysql.port},
+              {"user", c.mysql.user},
+              {"password_env", c.mysql.password_env},
+              {"database", c.mysql.database},
+              {"socket", c.mysql.socket},
+              {"timeout_seconds", c.mysql.timeout_seconds}}},
+            {"audit",
+             {{"queue", c.audit_queue},
+              {"batch", c.audit_batch},
+              {"retries", c.audit_retries},
+              {"shutdown_ms", c.audit_shutdown_ms}}}};
+}
+} // namespace modelgate

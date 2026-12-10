@@ -4,7 +4,7 @@
 #include <utility>
 
 
-WorkThreadPool::WorkThreadPool(int num) : num_(num > 0 ? num : 4) 
+WorkThreadPool::WorkThreadPool(int num, std::size_t capacity) : num_(num > 0 ? num : 4), queue_(capacity)
 {
     try {
         for (int i = 0; i < num_; ++i)
@@ -17,9 +17,12 @@ WorkThreadPool::~WorkThreadPool() { stop(); }
 
 TaskQueue::PushResult WorkThreadPool::submit(Task&& task)
 {
+    queued.fetch_add(1);
     const auto result = queue_.tryPush(std::move(task));
 
     if (result == TaskQueue::PushResult::Success) return result;
+    queued.fetch_sub(1);
+    rejected.fetch_add(1);
     if (result == TaskQueue::PushResult::Full)
     {
         LOG_WARN("WorkThreadPool: rejected task because the queue is full");
@@ -48,6 +51,8 @@ void WorkThreadPool::worker()
             break;
         }
 
+        queued.fetch_sub(1); active.fetch_add(1); started.fetch_add(1);
+        wait_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-task.enqueued).count());
         // 关键：包 try-catch，防止业务抛异常把工作线程弄死
         try 
         {
@@ -62,6 +67,7 @@ void WorkThreadPool::worker()
             LOG_ERROR("WorkThreadPool: task.run_ threw unknown exception");
         }    
 
+        active.fetch_sub(1);
         // onComplete_ 也要保护
         // 否则 FIFO 链条会断，后续 task 永远不执行
         if (task.onComplete_) 

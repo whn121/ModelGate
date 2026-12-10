@@ -63,7 +63,7 @@ def start_echo(port, *args):
 def start_gate(port, upstreams, tmp):
     cfg = {"listen": {"host": "127.0.0.1", "port": port, "io_threads": 1,
                       "work_threads": 2, "health_interval_ms": 500},
-           "upstreams": upstreams}
+           "traffic": {"retry_http_errors": True}, "auth": {"enabled": False}, "upstreams": upstreams}
     path = Path(tmp) / "failover.json"
     path.write_text(json.dumps(cfg), encoding="utf-8")
     p = subprocess.Popen([str(BIN), f"--config={path}", f"--port={port}"],
@@ -147,7 +147,7 @@ def main():
                                           upstream("b-429", b_port)], tmp)
             status, selected, text = post(gate_port, body)
             assert status == 429, (status, text)
-            assert "test_upstream_error" in text, text
+            assert "UPSTREAM_HTTP_429" in text, text
             print("all_429_preserved: PASS ->", status)
         finally:
             stop(gate, a, b)

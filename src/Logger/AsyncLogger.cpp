@@ -1,9 +1,12 @@
 #include "Logger/AsyncLogger.h"
+#include "Common/Config.h"
+#include <stdexcept>
 
 
 AsyncLogger::AsyncLogger() 
 {
-    file_.open("modelgate.log", std::ios::app);
+    file_.open(Config::instance().log_path, std::ios::app);
+    if(!file_)throw std::runtime_error("LOG_FILE_OPEN_FAILED");
     write_thread_ = std::thread([this] { writeLoop(); });
 }
 
@@ -19,6 +22,7 @@ AsyncLogger& AsyncLogger::instance()
 
 void AsyncLogger::log(Level level, const std::string& msg) 
 {
+    if(static_cast<int>(level)<Config::instance().log_level)return;
     const char* levelStr[] = {"INFO", "WARN", "ERROR"};
     std::string line = "[" + currentTime() + "] [" + levelStr[level] + "] " + msg + "\n";
 

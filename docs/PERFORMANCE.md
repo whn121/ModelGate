@@ -1,61 +1,21 @@
-# ModelGate Performance — Local Test Double
+# 本次短测性能与边界
 
-## 口径
+日期：2026-12-10。Linux WSL2 x86_64，Intel i7-13650HX，暴露 4 个逻辑 CPU，GCC 13.3.0，干净 Release 构建。模型请求来自本机 Python Mock，Redis 7.0.15/MySQL 8.0.46 是真实本地服务。最终 Release 与 Sanitizer 验收同时运行，存在共享 CPU/IO 干扰；这些是实际短测，**不是隔离容量、真实模型吞吐或生产 SLA**。
 
-这是 **ModelGate + 本地 OpenAI 兼容 test double** 的工程基准，不是真实模型吞吐。
+| 场景 | 请求/并发 | 时长 s | QPS | P50 ms | P95 ms | P99 ms |
+|---|---|---:|---:|---:|---:|---:|
+| 认证+转发，无 Redis/MySQL | 200/4 | 0.0930 | 2149.55 | 1.660 | 2.795 | 4.539 |
+| 认证+真实 Redis+MySQL 审计 | 200/4 | 0.1104 | 1811.34 | 1.969 | 3.412 | 4.929 |
+| 故障脚本内普通请求，无 DB | 200/4 | 0.1714 | 1166.80 | 3.276 | 4.715 | 5.491 |
 
-- 环境：WSL2 Ubuntu 24.04，本机回环；
-- 上游：`scripts/echo_upstream.py`，固定 JSON，不做模型推理；
-- 请求：`POST /v1/chat/completions`，非流式；
-- 并发：100 请求 / 8 并发；
-- 目标模型：`local-model-a`。
+全部上述请求均 200。两组环境比较包括 Redis 与 MySQL 总体成本，不能把延迟差全部归因于 MySQL 异步写入；没有给出统计显著性或长期吞吐结论。
 
-## 结果
+SSE Mock：16 请求，8 并发，20 段/请求，80 ms/段，实测 3.222 秒，16/16 成功。使用独立 SSE worker 池，无普通请求饥饿。不是生产 SSE 最大并发值。
 
-```json
-{
-  "tasks": 100,
-  "concurrency": 8,
-  "wall_sec": 0.042,
-  "qps": 2368.94,
-  "success": 100,
-  "failed": 0,
-  "p50_ms": 2.8,
-  "p95_ms": 4.3,
-  "p99_ms": 6.9,
-  "mean_ms": 3.0,
-  "upstream": "local test double, not a real model"
-}
-```
+慢客户端：上游尝试生成约 64 MB，客户端仅读响应头；应用发送容量配置 32768 字节，实测全链路待发送峰值 31941 字节，1 秒采样窗口的 RSS 增量 152 KiB。测试验证慢读超时后上游写入收到断开；不能从这个单次值推断任意并发的内存上限。ASan 的 RSS/quarantine 单独记录，不与正常构建混用。
 
-## 解释
+双网关真实 Redis 竞争：12 个同时流请求，共享并发上限 2，恰好 2 个准入、10 个 429；共享 RPM/TPM、失联拒绝、客户端断开和 SIGKILL TTL 回收通过。故障注入用例中 429/500/响应超限/超时均返回预期状态，每次仅向上游发起一次 POST，没有不安全重试。
 
-这组数据主要证明：
+复现：`ctest --test-dir <build> -R 'integration_faults|integration_governance' -V`。原始输出见 [release-tests.txt](validation/release-tests.txt)，机器可读数据见 [measurements.json](validation/measurements.json)。旧提交的 2368.94 QPS 不作为本次代码性能结论。
 
-- HTTP 解析、路由、libcurl 转发、指标路径没有明显阻塞；
-- 8 并发下 100 个请求全部成功；
-- 不是模型延迟，也不是生产 QPS。
-
-不能把 `2368 QPS` 写进简历当作模型网关吞吐。真实模型服务的延迟由上游模型决定。
-
-## 复现
-
-```bash
-# 终端 1
-python3 scripts/echo_upstream.py --port=18081
-
-# 终端 2
-./build/modelgate --config=config/modelgate.example.json --port=18090
-
-# 终端 3
-python3 scripts/bench_modelgate.py --port=18090 --model=local-model-a \
-  --tasks=100 --concurrency=8
-```
-
-## 未测试
-
-- 真实模型 QPS/TTFT；
-- 长时间稳定性；
-- CPU/内存曲线；
-- 多机/生产网络；
-- 流式并发基准。
+未测：生产流量、持续数小时长稳、跨机器网络、大规模 SSE、GPU 推理吞吐、真实提供方计费与重试边界、MySQL/Redis HA 故障转移。补齐需指定部署硬件/模型、独立负载发生器和长稳窗口。

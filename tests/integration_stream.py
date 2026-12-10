@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Integration checks for ModelGate SSE and failure paths.
 
 This is a test harness, not a unit test. It starts the local echo test double
@@ -69,7 +69,7 @@ def start_gate(port, echo_port, tmp):
     cfg = {
         "listen": {"host": "127.0.0.1", "port": port, "io_threads": 1,
                     "work_threads": 2, "health_interval_ms": 500},
-        "upstreams": [{
+        "auth": {"enabled": False}, "upstreams": [{
             "name": "echo-a", "model": "local-model-a",
             "base_url": f"http://127.0.0.1:{echo_port}/v1",
             "timeout_ms": 5000, "enabled": True,
@@ -159,13 +159,13 @@ def main():
             gate = start_gate(gate_port, echo_port, tmp)
             c = http.client.HTTPConnection("127.0.0.1", gate_port, timeout=3)
             c.request("POST", "/v1/chat/completions",
-                      body=json.dumps({"model": "local-model-a", "stream": True}),
+                      body=json.dumps({"model": "local-model-a", "messages": [], "stream": True}),
                       headers={"Content-Type": "application/json"})
             r = c.getresponse()
             body = r.read().decode()
             c.close()
             assert r.status == 500, (r.status, body)
-            assert "test_upstream_error" in body, body
+            assert "UPSTREAM_HTTP_500" in body, body
             print("non_2xx_stream: PASS", r.status)
         finally:
             stop(gate, echo)

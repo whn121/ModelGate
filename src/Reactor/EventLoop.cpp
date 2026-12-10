@@ -126,7 +126,7 @@ void EventLoop::loop()
 
         for (int i = 0; i < n; ++i)
         {
-            int fd = events_[i].data.fd;
+            int fd = static_cast<int>(events_[i].data.u64 & 0xffffffffULL);
             if (fd == wakeup_fd_)
             {
                 // 唤醒事件：读出数据清空计数器，然后执行投递的任务
@@ -149,6 +149,8 @@ void EventLoop::loop()
             }
             else
             {
+                auto gen=generations_.find(fd);
+                if(gen==generations_.end() || gen->second!=static_cast<uint32_t>(events_[i].data.u64>>32)) continue;
                 auto it = channels_.find(fd);
                 if (it != channels_.end())
                 {
@@ -271,7 +273,8 @@ void EventLoop::updateChannel(Channel* ch, uint32_t events)
         ev.events |= EPOLLRDHUP;
     }
 
-    ev.data.fd = ch->getFd();
+    auto gen=++nextGeneration_; if(gen==0)gen=++nextGeneration_;
+    ev.data.u64=(static_cast<uint64_t>(gen)<<32)|static_cast<uint32_t>(ch->getFd());
 
     int ret = epoll_ctl(efd_, EPOLL_CTL_ADD, ch->getFd(), &ev);
     if (ret < 0)
@@ -285,6 +288,7 @@ void EventLoop::updateChannel(Channel* ch, uint32_t events)
 
     ch->setEvents(events);   // Channel 内部只记录调用者关心的事件
     channels_[ch->getFd()] = ch;
+    generations_[ch->getFd()]=gen;
 }
 
 void EventLoop::removeChannel(Channel* ch)
@@ -302,6 +306,7 @@ void EventLoop::removeChannel(Channel* ch)
     }
     ch -> setEvents (0); //清空内部状态
     channels_.erase(ch->getFd());
+    generations_.erase(ch->getFd());
 }
 
 void EventLoop::updateConnection(std::shared_ptr<Connection> conn)
@@ -334,6 +339,7 @@ void EventLoop::removeConnection(int fd)
         }
 
         channels_.erase(channelIt);
+        generations_.erase(fd);
     }
 
     // 即使channel已经提前移除, 也不能漏掉Connection的最终清理
@@ -427,7 +433,7 @@ void EventLoop::updateChannelEvent(Channel* ch, uint32_t events)
         ev.events |= EPOLLRDHUP;
     }
 
-    ev.data.fd = ch->getFd();
+    ev.data.u64=(static_cast<uint64_t>(generations_.at(ch->getFd()))<<32)|static_cast<uint32_t>(ch->getFd());
 
     int ret = epoll_ctl(efd_, EPOLL_CTL_MOD, ch->getFd(), &ev);
     if (ret < 0)
