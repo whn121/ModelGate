@@ -1,0 +1,41 @@
+[  2%] Building CXX object CMakeFiles/modelgate_core.dir/src/Net/Buffer.cpp.o
+[  5%] Building CXX object CMakeFiles/modelgate_core.dir/src/Net/Socket.cpp.o
+[  8%] Building CXX object CMakeFiles/modelgate_core.dir/src/Net/Connection.cpp.o
+[ 11%] Building CXX object CMakeFiles/modelgate_core.dir/src/ThreadPool/TaskQueue.cpp.o
+[ 14%] Building CXX object CMakeFiles/modelgate_core.dir/src/ThreadPool/WorkThreadPool.cpp.o
+[ 17%] Building CXX object CMakeFiles/modelgate_core.dir/src/ThreadPool/IoThreadPool.cpp.o
+[ 20%] Building CXX object CMakeFiles/modelgate_core.dir/src/Reactor/Channel.cpp.o
+[ 23%] Building CXX object CMakeFiles/modelgate_core.dir/src/Reactor/EventLoop.cpp.o
+[ 26%] Building CXX object CMakeFiles/modelgate_core.dir/src/Reactor/Acceptor.cpp.o
+[ 29%] Building CXX object CMakeFiles/modelgate_core.dir/src/Server/Server.cpp.o
+[ 32%] Building CXX object CMakeFiles/modelgate_core.dir/src/Common/Config.cpp.o
+[ 35%] Building CXX object CMakeFiles/modelgate_core.dir/src/Logger/AsyncLogger.cpp.o
+[ 38%] Building CXX object CMakeFiles/modelgate_core.dir/src/Metrics/Metrics.cpp.o
+[ 41%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/HttpProtocol.cpp.o
+[ 44%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/ModelGateConfig.cpp.o
+[ 47%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/UpstreamRegistry.cpp.o
+[ 50%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/UpstreamClient.cpp.o
+[ 52%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/ModelGateService.cpp.o
+[ 55%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/RequestContext.cpp.o
+[ 58%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/TrafficController.cpp.o
+[ 61%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/Persistence.cpp.o
+[ 64%] Linking CXX static library libmodelgate_core.a
+[ 64%] Built target modelgate_core
+[ 67%] Building CXX object CMakeFiles/test_router.dir/tests/test_router.cpp.o
+[ 70%] Building CXX object CMakeFiles/test_config.dir/tests/test_config.cpp.o
+[ 73%] Building CXX object CMakeFiles/test_http_parser.dir/tests/test_http_parser.cpp.o
+[ 76%] Building CXX object CMakeFiles/modelgate.dir/src/main.cpp.o
+[ 79%] Linking CXX executable test_http_parser
+[ 79%] Built target test_http_parser
+[ 82%] Building CXX object CMakeFiles/test_traffic.dir/tests/test_traffic.cpp.o
+[ 85%] Linking CXX executable test_config
+[ 88%] Linking CXX executable test_router
+[ 88%] Built target test_config
+[ 91%] Building CXX object CMakeFiles/test_persistence.dir/tests/test_persistence.cpp.o
+[ 91%] Built target test_router
+[ 94%] Linking CXX executable modelgate
+[ 94%] Built target modelgate
+[ 97%] Linking CXX executable test_traffic
+[ 97%] Built target test_traffic
+[100%] Linking CXX executable test_persistence
+[100%] Built target test_persistence

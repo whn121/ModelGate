@@ -17,6 +17,7 @@
 | 真实模型 | 本机两个真实 llama.cpp + Qwen2.5-0.5B GGUF；模型列表、连续非流式、真实 SSE/usage/DONE、上游进程故障、客户端断开通过；[模型报告](REAL_MODEL_ACCEPTANCE.md) |
 | ASan/UBSan | Debug + address,undefined；**12/12 通过**，49.11 秒，含真实 Redis/MySQL/双实例/故障；[构建](validation/sanitizer-build.txt)、[输出](validation/sanitizer-tests.txt)，无 sanitizer 诊断。该套未再运行真实模型测试 |
 | 静态检查 | clang-tidy-18 对 ModelGateService/Persistence/TrafficController/Connection 执行 clang-analyzer 和 use-after-move 检查；无项目源码诊断，6 条非用户头文件警告被工具过滤；[输出](validation/static-analysis.txt) |
+| 归档独立运行 | 从源码提交 a605924 的 ZIP 解压后独立 CMake/Release 编译；解压源码组件回归 5/5 通过，归档内二进制完成 Mock 模型列表、JSON/SSE、指标演示；逐文件 SHA-256 验证通过。后续仅文档提交，源码/二进制不变。见 validation/archive-*.txt |
 | Python/补丁 | py_compile 与 git diff --check 通过 |
 | 压力测量 | 短测实际 QPS/P50/P95/P99、SSE 8 并发、慢客户端 RSS/发送峰值、Redis 12 请求竞争、启用持久化的延迟比较；[性能报告](PERFORMANCE.md)，不声称生产容量 |
 | Compose | 提供配置/Dockerfile；本机 docker 缺少 compose 子命令，**容器镜像构建和 Compose 启动未验收**；原生服务验收不冒充容器验收 |

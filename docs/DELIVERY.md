@@ -11,11 +11,13 @@
 ```bash
 python3 scripts/package.py --binary /tmp/modelgate-final-clean/modelgate \
   --output dist/ModelGate-final.zip
-sha256sum -c dist/ModelGate-final.zip.sha256
+(cd dist && sha256sum -c ModelGate-final.zip.sha256)
 unzip dist/ModelGate-final.zip -d /tmp/modelgate-delivery
 ```
 
 脚本要求工作区干净，通过 git archive 排除 .git、旧 build、日志、缓存、临时测试库、模型权重、软件安装目录和 dist 自身；保留 docs/validation 的文本证据。没有删除原仓库旧 build 等用户本地资产，仅排除出交付包。
+
+实现提交：`a605924`，后续提交仅补充交付验证/文档。完整最终提交记录由包内 manifest 给出。逐文件修改状态另见 [CHANGED_FILES.md](CHANGED_FILES.md)。
 
 主要修改范围：
 
