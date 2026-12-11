@@ -100,8 +100,10 @@ DEPLOYMENT、API、ARCHITECTURE、DEMO、PROJECT_SHOWCASE 和 README 同步交�
 ```bash
 python3 scripts/package.py --base 450894391f840e00b2344947691344d2eec6c49b \
   --binary /tmp/modelgate-cleanup-release/modelgate --output dist/ModelGate-final.zip
-sha256sum -c dist/ModelGate-final.zip.sha256
+(cd dist && sha256sum -c ModelGate-final.zip.sha256)
 ```
+
+校验文件记录包的 basename，因此校验命令在 dist 目录内执行；首次从仓库根目录直接检查的路径错误日志也保留。
 
 正式包包含源码、当前文档/配置/测试/脚本、明确标注的已测试 Linux 二进制及 DELIVERY_MANIFEST（commit、变更清单、逐文件 SHA-256）。不含 build、.git、个人配置、权重或运行日志。旧 Git 原始证据保留在历史，按既有打包规则不进入正式包；本轮原始输出和验证辅助程序单独归档为 `dist/ModelGate-cleanup-evidence.zip`，不混入源码或运行时流程。
 
