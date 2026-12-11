@@ -37,7 +37,8 @@ local function save(key,b,burst)
  local wait=60000
  if b[4]>0 then wait=math.max(wait,math.ceil((math.min(b[4],burst)*scale-b[1])/b[4])+60000) end
  if b[5]>0 then wait=math.max(wait,math.ceil((b[5]*scale-b[2])/b[5])+60000) end
- redis.call('PEXPIRE',key,wait)
+ -- Expiry must not reset a frozen bucket before the server clock catches up.
+ redis.call('PEXPIRE',key,wait+math.max(0,b[3]-now))
 end
 )lua";
 const std::string acquire_script = bucket_script + R"lua(

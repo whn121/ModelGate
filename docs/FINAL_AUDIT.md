@@ -41,7 +41,7 @@ RPM：配置限额 L，速率 L/60 秒，容量 min(L,traffic.rpm_burst)，默�
 
 **桶不是严格滑动 60 秒上限。** 任意 T 的准入费用包络是 capacity+rate*T；TPM 容量=L 时任意一分钟内仍可能接近 2L，这是持续 refill 与允许完整预算请求的明确合同，不再有分钟边界重置带来的不连续。若业务要求任意 60s 严格上限，应改精确滑动算法；不能给令牌桶贴错标签。
 
-所有 token 用 60000 credit 定点整数表示，每毫秒补 L credit，避免小数累计；Redis TIME 为共享时间，local UnixMillis 同算法，stamp=max(now,last) 防回拨加币。超过填满时间先直接置 cap，避免 elapsed*rate 无界乘法。rate 最大 INT_MAX，cap<2^47 credit；余额限制在 2^52 精确整数范围，极端欠债越界置 fault 且持久拒绝，不能溢出变正余额。真实系统时钟回拨没有注入，local 回拨已测。
+所有 token 用 60000 credit 定点整数表示，每毫秒补 L credit，避免小数累计；Redis TIME 为共享时间，local UnixMillis 同算法，stamp=max(now,last) 防回拨加币；bucket TTL 同时加上 last-now 的冻结差值，避免在时钟追平前过期重建。超过填满时间先直接置 cap，避免 elapsed*rate 无界乘法。rate 最大 INT_MAX，cap<2^47 credit；余额限制在 2^52 精确整数范围，极端欠债越界置 fault 且持久拒绝，不能溢出变正余额。真实系统时钟回拨没有修改；local 回拨及真实 Redis 注入未来 last-refill 时间后 TTL 保留冻结区间均已测。
 
 TPM budget 必须正且 <=1e9；输出 cap/n 做一致性校验，但没有 tokenizer，低报不能阻止已经发生的真实推理。usage 只有 prompt/completion/total 非负、<=1e9 且和一致才可信。Release delta=actual-budget，先 refill、退款 capped，actual 高于预留形成负债阻挡后续准入；TTL 覆盖恢复到满加 60s，负债不靠固定 TTL 抹除。缺 usage/失租/未知回复保留预算；不是精准财务账本。
 

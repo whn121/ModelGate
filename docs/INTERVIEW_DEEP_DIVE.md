@@ -232,7 +232,7 @@
 
 **为什么问 / 考察：** 面试官要确认实现细节不是套公式。考察边界数值和状态过期。
 
-**当前准确答案：** 每 token=60000 credit，每过 1ms 补 limit credit；Redis TIME 提供统一时间，local 使用 UnixMillis。时间戳取 max(now,last)，回拨不补币；补到满的判断先于 elapsed*rate，限制乘法范围。Lua 余额在 2^52 credit 精确范围，异常巨大欠债置 persistent fault 拒绝准入，不能让溢出变成正额度。
+**当前准确答案：** 每 token=60000 credit，每过 1ms 补 limit credit；Redis TIME 提供统一时间，local 使用 UnixMillis。时间戳取 max(now,last)，回拨不补币，TTL 也覆盖冻结差值防止提前重建；补到满的判断先于 elapsed*rate，限制乘法范围。Lua 余额在 2^52 credit 精确范围，异常巨大欠债置 persistent fault 拒绝准入，不能让溢出变成正额度。
 
 **源码入口：** `TrafficController.cpp Scale/MaxCredit/refill/load/save；tests/test_quota_regression.cpp`。
 
@@ -240,7 +240,7 @@
 
 **局限与下一步：** fault 是极端 fail-closed，需运维核对账本后处理；本地状态重启不持久，Redis 数据丢失也会重置桶。扩展时应监控额度状态和恢复流程，不能把内存桶当财务账本。
 
-**实现与验证状态：** local 回拨/跨分钟定点行为已测；真实服务器系统时钟回拨未注入。
+**实现与验证状态：** local 回拨/跨分钟定点行为和真实 Redis 的未来时间戳/TTL 保留已测；真实服务器系统时钟没有修改。
 
 ## 18. 分布式并发租约为什么不能宣称严格不超发？
 
@@ -395,4 +395,3 @@
 **局限与下一步：** 只验证本机模型和兼容服务，不承诺所有供应商/生产 GPU 性能。继续接入真实供应商需凭证、网络、模型名和失败计费契约验证，不能编造线上使用量或个人贡献。
 
 **实现与验证状态：** 双真实模型 + Redis/MySQL/WAL 完整演示已运行；Mock 故障注入与真实推理结果明确分开。
-

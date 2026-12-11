@@ -1,0 +1,10 @@
+{
+  "core_source_matches_tested_manifest": true,
+  "no_credentials_printed_pattern_scan": true,
+  "relative_markdown_links_resolve": true,
+  "all_original_ctests_preserved": true,
+  "release_binary_sha256": "eeb2bd6389ef05157fcef0eb103c5958d71031d29ae385fbbada7fb29f9daa73",
+  "base": "6446d20205183434f3c8d725bece49dbe63a4efc",
+  "product_source_file_count": 89,
+  "evidence_entries": 71
+}

@@ -113,7 +113,7 @@ ctest --test-dir build --output-on-failure
 | traffic.request_timeout_ms | 60000 / 1..3600000ms | 从首字节起计算，贯穿排队/Redis/curl/正常发送；小错误额外固定 100ms 发送宽限 |
 | listen.control_timeout_ms | 1000 / 10..60000ms | 控制面排队时限，不是 MySQL 事务执行时限 |
 
-TPM 桶容量=tpm、refill=tpm/60秒；单位固定为每 token=60000 credit，避免浮点累计。退款先 refill 再 capped，超额允许负债，TTL 至少覆盖恢复到满的时间；极端超出安全整数范围置 fault 且不自动清空。默认不启用 TPM；启用后必须声明 modelgate_token_budget。
+TPM 桶容量=tpm、refill=tpm/60秒；单位固定为每 token=60000 credit，避免浮点累计。退款先 refill 再 capped，超额允许负债，TTL 至少覆盖恢复到满的时间和时钟回拨冻结区间；极端超出安全整数范围置 fault 且不自动清空。默认不启用 TPM；启用后必须声明 modelgate_token_budget。
 
 此版本使用 `:bucket`，旧版本使用 `:counts`。需要所有共享同 prefix 的实例停机统一升级并等旧租约过期（最长 60s），确认旧进程不再运行后启新版本；不混跑，也不自动删除用户 Redis 数据。新桶首用为满，新算法不是旧窗口额度的无缝迁移。可选择新 prefix 明确开启新配额周期，不能在生产以改 prefix 绕过预算。
 

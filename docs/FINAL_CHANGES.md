@@ -16,15 +16,15 @@
 | P2-05 文档链路 | 实际 Process/Execute/Connection 及 IO 最后退出顺序 | 源码入口/相对链接核对 |
 | P2-06 request_id | 一次 JSON 终态 metadata 日志，usage token/释放失败计数 | 响应→一次日志→一条 MySQL 审计；无 KEY/ADMIN/Bearer |
 | 新 P2-07 原始 header CTL | trim 前校验 VT/FF/NUL | 新 parser 断言与旧协议回归 |
-| D-01 固定窗放量 | RPM/TPM 定点令牌桶，RPM默认burst=1，TPM退款/欠债TTL | local时钟/真实 Redis TIME 边界 1/20 放行，多维原子拒绝 |
+| D-01 固定窗放量 | RPM/TPM 定点令牌桶，RPM默认burst=1，TPM退款/欠债TTL | local时钟、Redis future-at/TTL冻结区间、真实 Redis TIME 边界 1/20 放行，多维原子拒绝 |
 
 已知 3 P1、原 6 P2 及新 1 P2 全部关闭；不通过删除测试或降低断言关闭。保留 JSON 权威/实体投影、Reactor、现有池和 WAL，未引入依赖、Web 后台、微服务或无实际用途抽象。
 
 ## 核心源码位置
 
-- `src/ModelGate/TrafficController.cpp:105` — `bool TrafficController::Acquire`。
-- `src/ModelGate/TrafficController.cpp:269` — `void TrafficController::Release`。
-- `src/ModelGate/TrafficController.cpp:336` — `void TrafficController::Renew`。
+- `src/ModelGate/TrafficController.cpp:106` — `bool TrafficController::Acquire`。
+- `src/ModelGate/TrafficController.cpp:270` — `void TrafficController::Release`。
+- `src/ModelGate/TrafficController.cpp:337` — `void TrafficController::Renew`。
 - `src/ModelGate/RedisPool.cpp:109` — `std::size_t RedisPool::Borrow`。
 - `src/ModelGate/RedisPool.cpp:142` — `bool RedisPool::Connect`。
 - `src/ModelGate/RedisPool.cpp:167` — `std::vector<redisReply *> RedisPool::Pipeline`。
@@ -42,7 +42,7 @@
 ## 新增/调整的测试和工具
 
 - 新 `test_quota_regression.cpp`：定点 refill、自然分钟不重置、回拨、refund/debt、expiry、32 线程重复 ID、三维失败原子性、half-open neutral 和 epoch。
-- 新 `test_quota_redis.cpp`：真实 Redis Lua、repeat/refund/debt TTL/过期不退款、错误类型前置检查、池等待 deadline/恢复；由真实集成 fixture 强制调用，缺环境不静默 PASS。
+- 新 `test_quota_redis.cpp`：真实 Redis Lua、repeat/refund/debt TTL/过期不退款、时钟回拨TTL保留、错误类型前置检查、池等待 deadline/恢复；由真实集成 fixture 强制调用，缺环境不静默 PASS。
 - 新 `integration_final.py`：socket 行为、Redis deadline/慢接收/慢读、Retry-After、总配置上限/加载/回滚、日志审计和真实分钟边界。
 - 调整 `test_config.cpp` 默认/范围/roundtrip/配置容量；`test_http_parser.cpp` 原始控制字符；`integration_governance.py` 仅显式设置 rpm_burst=1000 保留旧 RPM 连续放行断言，默认burst=1另测。
 - 原 15 个 CTest 不删，新增 2 项，共 17。direct Redis 程序在 fixture 内执行，未假称额外独立 CTest 个数。
@@ -57,7 +57,7 @@
 
 ## 实际验收与剩余边界
 
-干净 Release **17/17**，93.35s；ASan/UBSan **17/17**，99.72s；TSan **兼容子进程 setarch -R 条件下17/17**，89.17s，默认环境2/17/映射失败记录完整保留。最终真实双 llama.cpp+Redis/MySQL/WAL演示 **PASS**（约22.85s）；性能矩阵64格/1024请求零错误，短样本不作提速承诺。命令和环境见 FINAL_VALIDATION。
+干净 Release **17/17**，97.15s；ASan/UBSan **17/17**，89.35s；TSan **兼容子进程 setarch -R 条件下17/17**，90.10s，默认环境2/17/映射失败记录完整保留。最终真实双 llama.cpp+Redis/MySQL/WAL演示 **PASS**（约30.01s）；性能矩阵64格/1024请求零错误，短样本不作提速承诺。命令和环境见 FINAL_VALIDATION。
 
 接受边界：TPM软预算、Redis结果未知/TTL/failover非强计费、失租无法fence远端推理、异步审计可丢、撤权最终一致、MySQL/fsync无强制实时中断、单请求HTTP、无内置TLS/Cluster。没有把这些未实现能力写成支持。未重跑长期soak/真实GPU/跨机failover。
 
@@ -108,4 +108,6 @@
 - `tests/test_quota_redis.cpp`
 - `tests/test_quota_regression.cpp`
 
-原始证据目录中新增文件数：94；清单见 `docs/validation/final/evidence-inventory.json`。
+原始证据目录中新增文件数：117；清单见 `docs/validation/final/evidence-inventory.json`。
+
+发布前追加仅修复 bucket TTL 对 Redis 回拨冻结区间的保留，并增加真实 Redis 回归；在原17/17之外重新全量验收最终源代码。源码独立提交，不覆盖先前历史。

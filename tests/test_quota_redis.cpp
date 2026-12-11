@@ -68,6 +68,21 @@ int main()
     assert(!traffic.Acquire(ctx(), {0, 100, 1}, {}, 100, b, error, {}));
     assert(error == "TPM_LIMIT");
 
+    // A future last-refill timestamp models server TIME moving backward. Its TTL
+    // must also retain the frozen interval, not silently recreate a full bucket.
+    auto clock_context = ctx();
+    clock_context->agent_id = "clock-rollback";
+    assert(traffic.Acquire(clock_context, {0, 100, 0}, {}, 100, b, error, {}));
+    r = command({"TIME"});
+    const auto now = std::stoll(r->element[0]->str) * 1000 + std::stoll(r->element[1]->str) / 1000;
+    freeReplyObject(r);
+    r = command({"HSET", b->scopes[1] + ":bucket", "at", std::to_string(now + 3600000)});
+    freeReplyObject(r);
+    traffic.Release(b, 100);
+    r = command({"PTTL", b->scopes[1] + ":bucket"});
+    assert(r->integer > 3600000);
+    freeReplyObject(r);
+
     // Wrong Redis key type must reject before changing the global bucket/leases.
     r = command({"SET", a->scopes[2] + ":bucket", "wrong-type"});
     freeReplyObject(r);

@@ -1,5 +1,7 @@
 # 修复前后同机短样本矩阵
-基线 6446d20 的旧 Release 与最终 Release2 二进制；同一个负载脚本、每格 16 请求、并发 4、相同 prompt/temperature=0/max_tokens=8，JSON/SSE 各独立预热。两个完整矩阵分别使用明确 Python Mock、同一个独立真实 llama.cpp/Qwen2.5-0.5B。Redis/MySQL 使用隔离临时实例。
+基线 6446d20 的旧 Release 与预发布 Release2 二进制；同一个负载脚本、每格 16 请求、并发 4、相同 prompt/temperature=0/max_tokens=8，JSON/SSE 各独立预热。两个完整矩阵分别使用明确 Python Mock、同一个独立真实 llama.cpp/Qwen2.5-0.5B。Redis/MySQL 使用隔离临时实例。
+最后封包前另加 bucket 时钟回拨 TTL 防护（正常时间路径不变），最终二进制与矩阵的 Release2 SHA 不同；未重跑矩阵，不把样本标成最终二进制测量。
+
 这些是端到端短样本，包含模型推理/排队。16 样本下 floor((n-1)*p) 的 P95/P99 相同，不足以估计生产尾延迟。Mock/真实两个矩阵在同机部分并行，主机负载不隔离；同一矩阵内先基线后当前，缓存/顺序也会影响结果。因此不宣称性能提升，不把差值当纯网关开销。
 CPU 为网关进程 utime+stime 差值；RSS 为网关进程之和的采样峰，不含模型/Redis/MySQL。队列每 50ms 抽样，0 不能证明没有瞬时积压；不是高负载容量测量。
 

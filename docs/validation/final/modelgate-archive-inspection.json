@@ -1,0 +1,8 @@
+{
+  "candidate_commit": "6ea3b693834d5fa0d6b2d94d96f9a9616017e1a3",
+  "manifest_files": 114,
+  "no_build_logs_personal_files": true,
+  "all_file_hashes_match": true,
+  "archive_sha256": "d9eea24004c33a5719e9d9e0f9984373fcbd25c2aae678b3668291db242d81e3",
+  "extracted_to": "/tmp/modelgate-final-archive-check"
+}

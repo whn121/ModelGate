@@ -35,6 +35,7 @@
   "migrations/001_modelgate.sql": "6244b0d3eb23023cddc7fea9ce07ed6b48ab1210ee5871f216920177d5b2ba8d",
   "migrations/002_config_sync_precision.sql": "2a71165c812c9ad740609e4d840a0c62a26181611309380941c81349dac0bcd6",
   "scripts/bench_modelgate.py": "91e4af1c977b847b7ab046a4544aeb6a0018c08e57aefcdfc99949b0dea0f925",
+  "scripts/benchmark_matrix.py": "228542e7d022c2aa6609f14ebfe4ca49e93269c4be87dcb77369250a002feaf7",
   "scripts/demo_modelgate.py": "8fea23d0e377dd375346bd85496a7d992b9510e26bf83056843ed3e1b9cb7799",
   "scripts/demo_real_model.py": "f8e809749005d210bc9543eb2d356f34e1401b51e23984c278f146f22f569b77",
   "scripts/echo_upstream.py": "949bbdab825a765b9f57b16e928ba6a3c9ba5196963ad47b1d9f0844bf99dc9e",
@@ -49,7 +50,7 @@
   "src/ModelGate/Persistence.cpp": "261915e018afe3e3726826bf53fde112b9a4b1cfa455deed6d12a24ddf937d63",
   "src/ModelGate/RedisPool.cpp": "e8bdd8ce53e636d744c1f786affab44bdc0707acf80d87af72ab15076585f3d7",
   "src/ModelGate/RequestContext.cpp": "f148701df4a03d0c15f6642bd74314715ef7e5bccc6b74c9ef91f137592d0c8b",
-  "src/ModelGate/TrafficController.cpp": "bb215443bf172e75b1e39c0c624486aaf13af1cf7598a2bcd39d89cdcc9544a5",
+  "src/ModelGate/TrafficController.cpp": "db91a5577dd0a54f304de42a1607e22a5169cef67125b961d22f1e43db64694b",
   "src/ModelGate/UpstreamClient.cpp": "cdd423875e3f187f915bd7f888ba1fc2fa31d671e58018220b4acf0a2437b599",
   "src/ModelGate/UpstreamRegistry.cpp": "d415d65273e7bbc65a26129d2f342a375b98de61baf6cc105b19e2ee8748b557",
   "src/Net/Buffer.cpp": "0972a80d24231d9a020c79dd421e23a858a237af00ad3e8a793625e380c30458",
@@ -80,12 +81,11 @@
   "tests/test_deadlines.cpp": "cc27b9fc2ad4b0923adf0ed60c1bc034f5c733ab3d571bb4a59b6eea9295d503",
   "tests/test_http_parser.cpp": "1755a557e6e9bb7bd3f4e14c18d2bb59b2cdf908f344f2977630c3eed300b011",
   "tests/test_persistence.cpp": "cdcd55171db48d6fd610a688d351113c671d27d795f2bd7d9651dc8665dfb780",
-  "tests/test_quota_redis.cpp": "d3f03a914f51bd562c5d5e332de0c46cc371da4acf799addb9a0ef67c1db6d6b",
+  "tests/test_quota_redis.cpp": "cbe69c924b70183b3b699eb9298cd2fe53a87ec8b75a90ea8703e645998b6497",
   "tests/test_quota_regression.cpp": "03e3e8abbc36df51f15f600845528e91d652984224861860291b657be680cf80",
   "tests/test_redis_pool.cpp": "4cb3053af1a15a598e69aa57914f7f15077f57e3ca1740dfa6d7e668030d108b",
   "tests/test_router.cpp": "da6629b17a4c50515410f55de6f15445f92fdab9812c0768a60c9150df74e4b7",
   "tests/test_traffic.cpp": "8cdd7cbda399360cd58b58e1aca7882ff65465cf35219be96f8b7918c9174186",
   "tests/test_wal.cpp": "c9c6a3d60fb77c31969a521f545ec4054556310a5c3655840267c1336c4199a6",
-  "tests/test_wal_commit_crash.cpp": "44f4f3346eb2f1b5a91f0bd4337255108a9b8ff746a9b6d0684336b47c73c0af",
-  "scripts/benchmark_matrix.py": "228542e7d022c2aa6609f14ebfe4ca49e93269c4be87dcb77369250a002feaf7"
+  "tests/test_wal_commit_crash.cpp": "44f4f3346eb2f1b5a91f0bd4337255108a9b8ff746a9b6d0684336b47c73c0af"
 }

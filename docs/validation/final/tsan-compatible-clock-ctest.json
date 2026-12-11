@@ -1,0 +1,17 @@
+{
+  "command": [
+    "setarch",
+    "x86_64",
+    "-R",
+    "ctest",
+    "--test-dir",
+    "/tmp/modelgate-delivery-tsan2",
+    "-V",
+    "-j2"
+  ],
+  "utc": "2026-12-11T11:40:05.669220+00:00",
+  "elapsed_sec": 90.09918448299868,
+  "exit_code": 0,
+  "log": "docs/validation/final/tsan-compatible-clock-ctest.log",
+  "scope": "ASLR disabled only for CTest and descendants; TSan instrumentation unchanged"
+}
