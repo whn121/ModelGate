@@ -14,6 +14,7 @@ class TaskQueue
     };
     explicit TaskQueue(std::size_t capacity = 4096) : max_size_(capacity ? capacity : 4096) {}
     void push(Task);
+    // Success transfers the task to the queue; rejection leaves ownership with the caller.
     PushResult tryPush(Task &&);
     Task pop();
     std::vector<Task> expired(std::chrono::steady_clock::time_point);

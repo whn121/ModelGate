@@ -32,7 +32,7 @@ Redis故障继续deny；丢失Redis运行状态后重启无法重建此前分钟
 
 ## WAL和运行凭证
 
-启用WAL时，先由部署创建并确保父目录路径已持久化（例如安装/挂载时完成并同步目录），每实例独立持久目录，不共用同一个文件目录，网关用户独占。新建目录0700、文件0600，包含Agent ID/请求元数据和用量，依旧属于敏感运行数据；只允许运维备份/审计授权访问。限制磁盘占用并监控 wal_full_total/wal_errors_total/audit_dropped_total。WAL达到max_bytes或真实磁盘写失败采用drop-new-batch，业务继续，不能理解为“永不丢审计”。
+启用WAL时，先由部署创建并确保父目录路径已持久化（例如安装/挂载时完成并同步目录），每实例独立持久目录，不共用同一个文件目录，网关用户独占。新建目录0700；已有WAL目录必须由服务有效UID拥有且精确为0700，否则拒绝启动，由运维检查并修正；禁止路径符号链接与`..`组件。文件0600，包含Agent ID/请求元数据和用量，依旧属于敏感运行数据；只允许运维备份/审计授权访问。限制磁盘占用并监控 wal_full_total/wal_errors_total/audit_dropped_total。WAL达到max_bytes或真实磁盘写失败采用drop-new-batch，业务继续，不能理解为“永不丢审计”。
 
 ModelGate应以非root用户运行，配置/EnvironmentFile 600，避免shell历史/ps命令参数携带真实key。管理key至少24字符，推荐32随机字节以上；Agent key只在生成响应中展示一次，日志不打印Bearer/Prompt/输出。环境变量不等于外部密钥库，仍需主机权限隔离、轮换和备份策略。
 

@@ -11,8 +11,8 @@ from support import *
 
 
 def main():
-    llama = os.environ.get('MODELGATE_LLAMA_SERVER', '/home/whn/src/llama.cpp/build/bin/llama-server')
-    model = os.environ.get('MODELGATE_GGUF', '/home/whn/models/qwen2.5-0.5b-instruct-q4_k_m.gguf')
+    llama = os.environ.get('MODELGATE_LLAMA_SERVER', '')
+    model = os.environ.get('MODELGATE_GGUF', '')
     if not Path(llama).is_file() or not Path(model).is_file():
         raise SystemExit('Real model NOT RUN: set MODELGATE_LLAMA_SERVER and MODELGATE_GGUF')
     with tempfile.TemporaryDirectory(prefix='mg-real-') as tmp, Processes(tmp) as proc:

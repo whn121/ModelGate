@@ -56,7 +56,7 @@ Controlpool 独立线程/队列，MySQL 管理查询不消耗 data worker。数�
 
 ## Audit WAL 格式、刷盘与恢复
 
-可选 `audit.wal.enabled`，要求 MySQL enabled。每实例使用**独立的持久目录**；flock 防止两个进程共享同一目录。目录新建0700，文件0600/O_NOFOLLOW/CLOEXEC。部署需事先创建并持久化父目录路径，保证新WAL目录的父目录项不会在存储断电时丢失；本次验证是进程SIGKILL，不是硬件断电试验。WAL不含 Prompt/输出/密钥，只有最终审计和真实 usage。
+可选 `audit.wal.enabled`，要求 MySQL enabled。每实例使用**独立的持久目录**；flock 防止两个进程共享同一目录。新建目录使用0700；已有目录必须由当前有效用户拥有且精确为0700，否则拒绝启动，不自动chmod；路径逐级以openat/O_NOFOLLOW检查，符号链接、非目录和`..`组件拒绝。文件0600/O_NOFOLLOW/CLOEXEC。部署需事先创建并持久化父目录路径，保证新WAL目录的父目录项不会在存储断电时丢失；本次验证是进程SIGKILL，不是硬件断电试验。WAL不含 Prompt/输出/密钥，只有最终审计和真实 usage。
 
 每帧小端固定24字节头：
 

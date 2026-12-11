@@ -44,13 +44,33 @@ int main()
     Task occupied;
     occupied.run_ = [] {};
     queue.push(std::move(occupied));
+    int accepted_completed = 0;
+    auto accepted = queue.pop();
+    accepted.onComplete_ = [&] { ++accepted_completed; };
+    queue.push(std::move(accepted));
+    assert(accepted_completed == 0);
     int rejected_completed = 0;
     Task refused;
     refused.run_ = [] {};
     refused.onComplete_ = [&] { ++rejected_completed; };
     queue.push(std::move(refused));
     assert(rejected_completed == 1);
+    auto owned = queue.pop();
+    assert(accepted_completed == 0);
+    owned.run_();
+    owned.onComplete_();
+    assert(accepted_completed == 1);
     queue.stop();
+    Task refused_after_stop;
+    refused_after_stop.run_ = [] {};
+    const auto caller = std::this_thread::get_id();
+    refused_after_stop.onComplete_ = [&]
+    {
+        assert(std::this_thread::get_id() == caller);
+        ++rejected_completed;
+    };
+    queue.push(std::move(refused_after_stop));
+    assert(rejected_completed == 2);
     Task stopped;
     stopped.run_ = [] {};
     assert(queue.tryPush(std::move(stopped)) == TaskQueue::PushResult::Stopped);

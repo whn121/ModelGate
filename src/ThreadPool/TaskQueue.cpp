@@ -1,9 +1,10 @@
 #include "ThreadPool/TaskQueue.h"
 void TaskQueue::push(Task task)
 {
-    auto result = tryPush(std::move(task));
-    if (result != PushResult::Success && task.onComplete_)
-        task.onComplete_();
+    const auto onRejected = task.onComplete_;
+    const auto result = tryPush(std::move(task));
+    if (result != PushResult::Success && onRejected)
+        onRejected();
 }
 TaskQueue::PushResult TaskQueue::tryPush(Task &&task)
 {

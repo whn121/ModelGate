@@ -5,9 +5,30 @@
 #include <cerrno>
 #include <filesystem>
 #include <fstream>
+#include <sys/stat.h>
 #include <unistd.h>
 using namespace modelgate;
-static bool fail_write = false;
+static bool fail_write = false, fail_stat = false, fail_chmod = false;
+extern "C" int __real_fstat(int, struct stat *);
+extern "C" int __wrap_fstat(int fd, struct stat *status)
+{
+    if (fail_stat)
+    {
+        errno = EIO;
+        return -1;
+    }
+    return __real_fstat(fd, status);
+}
+extern "C" int __real_fchmod(int, mode_t);
+extern "C" int __wrap_fchmod(int fd, mode_t mode)
+{
+    if (fail_chmod)
+    {
+        errno = EPERM;
+        return -1;
+    }
+    return __real_fchmod(fd, mode);
+}
 extern "C" ssize_t __real_write(int, const void *, size_t);
 extern "C" ssize_t __wrap_write(int fd, const void *data, size_t count)
 {
@@ -22,10 +43,96 @@ nlohmann::json record()
 {
     return {{"request_id", RandomId()}, {"payload", std::string(150, 'x')}};
 }
+void CheckDirectoryPermissions()
+{
+    const auto root = std::filesystem::path("/tmp/mg-wal-permissions-" + RandomId());
+    std::filesystem::create_directory(root);
+    assert(::chmod(root.c_str(), 0700) == 0);
+    ModelGateConfig::Wal config;
+    auto reject = [&](const std::filesystem::path &path, const std::string &error)
+    {
+        config.directory = path.string();
+        bool rejected = false;
+        try
+        {
+            AuditWal wal(config);
+        }
+        catch (const std::runtime_error &e)
+        {
+            rejected = true;
+            assert(e.what() == error);
+        }
+        assert(rejected);
+    };
+    auto status = [](const std::filesystem::path &path)
+    {
+        struct stat value{};
+        assert(::lstat(path.c_str(), &value) == 0);
+        return value;
+    };
+    config.directory = (root / "new" / "wal").string();
+    const auto old_mask = ::umask(0027);
+    {
+        AuditWal wal(config);
+        const auto directory = status(config.directory);
+        assert(S_ISDIR(directory.st_mode) && directory.st_uid == ::geteuid());
+        assert((directory.st_mode & 07777) == 0700);
+        const auto item = record();
+        assert(wal.Append({item}));
+        assert(wal.Read(1).front().data == item);
+        assert((status(std::filesystem::path(config.directory) / "lock").st_mode & 077) == 0);
+        wal.Commit(wal.Read(1).front().sequence);
+    }
+    ::umask(old_mask);
+    {
+        AuditWal wal(config);
+        assert(wal.Read(1).empty());
+        assert(wal.Stats()["wal_checkpoint_sequence"] == 1);
+    }
+    for (mode_t mode : {0755, 0770, 02700, 0500})
+    {
+        const auto path = root / "unsafe";
+        std::filesystem::create_directory(path);
+        assert(::chmod(path.c_str(), mode) == 0);
+        reject(path, "WAL_DIRECTORY_PERMISSIONS_FAILED");
+        assert((status(path).st_mode & 07777) == mode);
+        assert(std::filesystem::is_empty(path));
+        assert(::chmod(path.c_str(), 0700) == 0);
+        std::filesystem::remove(path);
+    }
+    fail_stat = true;
+    reject(root / "new" / "wal", "WAL_DIRECTORY_STAT_FAILED");
+    fail_stat = false;
+    assert((status(root / "new" / "wal").st_mode & 07777) == 0700);
+    assert(std::filesystem::file_size(root / "new" / "wal" / "checkpoint") == 16);
+    fail_chmod = true;
+    reject(root / "chmod-fails", "WAL_DIRECTORY_PERMISSIONS_FAILED");
+    fail_chmod = false;
+    assert(std::filesystem::is_directory(root / "chmod-fails"));
+    assert(std::filesystem::is_empty(root / "chmod-fails"));
+    {
+        std::ofstream file(root / "file");
+        file << "unchanged";
+    }
+    reject(root / "file", "WAL_DIRECTORY_FAILED");
+    assert(std::filesystem::file_size(root / "file") == 9);
+    std::filesystem::create_directory(root / "target");
+    assert(::chmod((root / "target").c_str(), 0755) == 0);
+    std::filesystem::create_directory_symlink(root / "target", root / "link");
+    reject(root / "link", "WAL_DIRECTORY_FAILED");
+    reject(root / "link" / "child", "WAL_DIRECTORY_FAILED");
+    reject(root / "link" / "", "WAL_DIRECTORY_FAILED");
+    assert(std::filesystem::is_symlink(root / "link"));
+    assert((status(root / "target").st_mode & 07777) == 0755);
+    assert(std::filesystem::is_empty(root / "target"));
+    std::filesystem::remove_all(root);
+}
 int main()
 {
+    CheckDirectoryPermissions();
     auto directory = "/tmp/mg-wal-" + RandomId();
     std::filesystem::create_directory(directory);
+    assert(::chmod(directory.c_str(), 0700) == 0);
     ModelGateConfig::Wal c;
     c.enabled = true;
     c.directory = directory;

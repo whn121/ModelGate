@@ -97,7 +97,7 @@ add_test(NAME persistence_queue COMMAND test_persistence)
 
 add_executable(test_wal tests/test_wal.cpp)
 target_link_libraries(test_wal PRIVATE modelgate_core)
-target_link_options(test_wal PRIVATE -Wl,--wrap=write)
+target_link_options(test_wal PRIVATE -Wl,--wrap=write -Wl,--wrap=fstat -Wl,--wrap=fchmod)
 target_compile_options(test_wal PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 add_test(NAME wal_format COMMAND test_wal)
 add_executable(test_deadlines tests/test_deadlines.cpp)

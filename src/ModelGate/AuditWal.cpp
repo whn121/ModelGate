@@ -8,6 +8,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 namespace modelgate
 {
@@ -78,11 +79,41 @@ AuditWal::AuditWal(ModelGateConfig::Wal c) : config_(std::move(c))
 {
     try
     {
-        if (std::filesystem::create_directories(config_.directory))
-            std::filesystem::permissions(config_.directory, std::filesystem::perms::owner_all);
-        dir_fd_ = ::open(config_.directory.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        const std::filesystem::path path(config_.directory);
+        dir_fd_ = ::open(path.is_absolute() ? "/" : ".", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
         if (dir_fd_ < 0)
             throw std::runtime_error("WAL_DIRECTORY_FAILED");
+        // Walk from an open parent so neither existing nor newly created components follow symlinks.
+        for (const auto &part : path.relative_path())
+        {
+            if (part.empty() || part == ".")
+                continue;
+            if (part == "..")
+                throw std::runtime_error("WAL_DIRECTORY_PARENT_REFERENCE");
+            bool created = false;
+            int next = ::openat(dir_fd_, part.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+            if (next < 0 && errno == ENOENT)
+            {
+                if (::mkdirat(dir_fd_, part.c_str(), 0700) == 0)
+                    created = true;
+                else if (errno != EEXIST)
+                    throw std::runtime_error("WAL_DIRECTORY_CREATE_FAILED");
+                next = ::openat(dir_fd_, part.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+            }
+            if (next < 0)
+                throw std::runtime_error("WAL_DIRECTORY_FAILED");
+            ::close(dir_fd_);
+            dir_fd_ = next;
+            if (created && ::fchmod(dir_fd_, 0700) != 0)
+                throw std::runtime_error("WAL_DIRECTORY_PERMISSIONS_FAILED");
+        }
+        struct stat directory{};
+        if (::fstat(dir_fd_, &directory) != 0)
+            throw std::runtime_error("WAL_DIRECTORY_STAT_FAILED");
+        // Existing directories belong to the operator: reject unsafe settings without changing them.
+        if (!S_ISDIR(directory.st_mode) || directory.st_uid != ::geteuid() ||
+            (directory.st_mode & 07777) != 0700)
+            throw std::runtime_error("WAL_DIRECTORY_PERMISSIONS_FAILED");
         lock_fd_ =
             ::open((config_.directory + "/lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (lock_fd_ < 0 || ::flock(lock_fd_, LOCK_EX | LOCK_NB))

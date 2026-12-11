@@ -17,9 +17,9 @@ def git(*args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--output', type=Path, default=ROOT / 'dist/ModelGate-round2.zip')
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist/ModelGate-release.zip')
     parser.add_argument('--binary', type=Path)
-    parser.add_argument('--base', default='26c7aff')
+    parser.add_argument('--base', default='8977cb1')
     args = parser.parse_args()
     if git('status', '--porcelain').strip():
         raise SystemExit('Commit the reviewed working tree before packaging.')
@@ -29,9 +29,14 @@ def main():
     manifest = {'commit': commit, 'base': args.base,
                 'git_log': git('log', '--format=%h %s', args.base + '..HEAD').decode().splitlines(),
                 'changed_files': git('diff', '--name-status', args.base, 'HEAD').decode().splitlines(),
-                'files': {}, 'binary': None}
+                'files': {}, 'binary': None,
+                'excluded': ['docs/validation/', 'docs/round2/validation/'],
+                'evidence_note': 'Historical raw validation output remains in Git; release contains the reviewed reports.'}
     with zipfile.ZipFile(io.BytesIO(source)) as src, zipfile.ZipFile(args.output, 'w', zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
+            relative = info.filename.removeprefix('ModelGate/')
+            if any(relative.startswith(path) for path in manifest['excluded']):
+                continue
             data = src.read(info.filename)
             dst.writestr(info, data)
             if not info.is_dir():

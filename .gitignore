@@ -31,3 +31,9 @@ __pycache__/
 
 # delivery artifacts
 /dist/
+
+# crash dumps and local tooling caches
+/core
+/core.*
+*.core
+.cache/
