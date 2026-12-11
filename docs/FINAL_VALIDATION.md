@@ -1,5 +1,7 @@
 # 最终实际验收记录
 
+> 本报告保留功能收口阶段（截至 `4508943`）的结论、源码位置和原始结果；后续工程清理与重新验收见 [CLEANUP.md](CLEANUP.md)。
+
 日期 2026-12-11，基线 `6446d20`。最终源码哈希见 `docs/validation/final/final-source-sha256.json`；发布 commit 和二进制哈希见正式包 DELIVERY_MANIFEST。报告不把旧 15/15 当作本轮结论，也不覆盖首次失败。
 
 ## 结论

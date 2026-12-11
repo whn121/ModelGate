@@ -22,7 +22,6 @@ Connection::Connection(int afd, std::unique_ptr<Channel> channel, EventLoop* loo
         else if(peer.ss_family==AF_INET6)inet_ntop(AF_INET6,&reinterpret_cast<sockaddr_in6*>(&peer)->sin6_addr,host,sizeof host);
     }
     peer_address_=host[0]?host:"unknown";
-    Metrics::connection_constructed.fetch_add(1, std::memory_order_relaxed);
 }
 
 Connection::~Connection()
@@ -33,7 +32,6 @@ Connection::~Connection()
         ::close(afd_);
         afd_ = -1;
     }
-    Metrics::connection_destructed.fetch_add(1, std::memory_order_relaxed);
 }
 
 // ---------- 读事件处理 ----------
@@ -94,7 +92,6 @@ void Connection::read()
             }
 
             updateActiveTime();
-            Metrics::bytes_read += bytes;
 
             // 每读一段先解析：非法长度在这里就被拦下，缓冲不会被撑大
             if (!drainFrames())
@@ -189,7 +186,7 @@ bool Connection::drainFrames()
             };
 
             enqueueTask(std::move(task));
-            protocol_->reset();  // 重置协议状态，准备解析下一个请求
+            protocol_->reset();  // 释放已取出的解析状态；本连接不接收第二个请求
             inBuffer_.moveReadPtr(inBuffer_.getreadable());
             return true;
         }
@@ -251,8 +248,6 @@ void Connection::write()
             outputCv_.notify_all();   // 发送成功，移动读指针
 
             updateActiveTime();
-
-            Metrics::bytes_written += n;
         }
         else if (n == 0)
         {
@@ -408,7 +403,6 @@ void Connection::enqueueEncoded(std::string data)
 
     if (queueFull)
     {
-        Metrics::conn_closed_send_high_water.fetch_add(1, std::memory_order_relaxed);
         LOG_WARN("Connection fd=" + std::to_string(afd_) + " sendQueue exceeds limit; closing connection");
         handleClose();
         return;
@@ -430,20 +424,27 @@ void Connection::setcloseCallback(std::function<void(int)> close)
     closeCallBack_ = close;
 }
 
-void Connection::myClose()
-{
-    close();
-}
-
 // 初始化：将 Channel 的回调绑定到 Connection 的成员函数
 void Connection::init()
 {
     //不能活的强引用,要不然循环引用了,无法析构计数不会归零
     std::weak_ptr<Connection> weakself = shared_from_this();   // 获得自身的weak_ptr，防止回调中对象被释放
 
-    channel_->setreadCallBack([weakself] { if (auto self = weakself.lock()) { self -> read(); } });      // 读就绪,lock尝试升级为临时强引用,回调结束析构
-    channel_->setwriteCallBack([weakself] { if (auto self = weakself.lock()) { self -> write(); } });    // 写就绪,lock尝试升级为临时强引用,回调结束析构
-    channel_->setcloseCallBack([weakself] { if (auto self = weakself.lock()) { self -> myClose(); } });  // 挂起/错误,lock尝试升级为临时强引用,回调结束析构
+    channel_->setreadCallBack([weakself]
+    {
+        if (auto self = weakself.lock())
+            self->read();
+    });
+    channel_->setwriteCallBack([weakself]
+    {
+        if (auto self = weakself.lock())
+            self->write();
+    });
+    channel_->setcloseCallBack([weakself]
+    {
+        if (auto self = weakself.lock())
+            self->close();
+    });
 }
 
 void Connection::setCallBack(std::function<TaskQueue::PushResult(Task&&)> callback)
@@ -670,18 +671,17 @@ void Connection::forceCloseOnLoopStop()
     }
 
     // 立即尝试认领。若 taskRunning_ == true，closeCallbackPending_ 保持 true，
-    // 需要 EventLoop::loop() 之后的二次扫描来覆盖（见 1a-10 的循环调用）。
+    // 由 EventLoop::loop() 退出阶段的二次扫描完成收尾。
     finalizeCloseIfPending();
 }
 
-void Connection::handleTaskSubmitFailure(TaskQueue::PushResult result, bool preserveRunningTask)
+void Connection::handleTaskSubmitFailure(TaskQueue::PushResult result)
 {
     if (result == TaskQueue::PushResult::Success)
     {
         return;
     }
 
-    Metrics::conn_rejected_submit_failed.fetch_add(1, std::memory_order_relaxed);
     // 将等待任务转移到局部队列, 避免持锁销毁任务对象
     std::queue<Task> cancelledTasks;
 
@@ -691,11 +691,8 @@ void Connection::handleTaskSubmitFailure(TaskQueue::PushResult result, bool pres
         // 拒绝后不再允许本链接继续调度任务
         taskSchedulingStopped_ = true;
 
-        // 被拒绝的任务没有进入Worker, 因为改调度槽位以结束
-        if (!preserveRunningTask)
-        {
-            taskRunning_ = false;
-        }
+        // 被拒绝的任务没有进入 Worker，归还调度槽位。
+        taskRunning_ = false;
 
         // 不调用这些任务的 onComplete_：
         // 它们的完成回调会推进 FIFO，可能造成递归调度。
@@ -758,7 +755,6 @@ void Connection::enqueueTask(Task task)
     // 因为关闭流程会获得taskMutex_
     if (queueFull)
     {
-        Metrics::conn_rejected_pending_full.fetch_add(1, std::memory_order_relaxed);
         LOG_WARN("Connection fd=" + std::to_string(afd_) + " pending task queue full; closing connection");
 
         // 尝试发送一个明确的拥塞错误
@@ -918,10 +914,9 @@ void Connection::flushSendQueue()
         const size_t currentBytes = outBuffer_.getreadable();
 
         // 在追加数据, 触发缓冲区扩容之前检查高水位
-        // 使用减法比较, 避免currentBytes + msg.szie() 溢出
+        // 使用减法比较, 避免currentBytes + msg.size() 溢出
         if (currentBytes > HIGH_WATER_MARK || msg.size() > HIGH_WATER_MARK - currentBytes)
         {
-            Metrics::conn_closed_send_high_water.fetch_add(1, std::memory_order_relaxed);
             LOG_WARN("Connection fd=" + std::to_string(afd_) + " outBuffer would exceed high water mark; closing");
 
             handleClose();
@@ -966,7 +961,6 @@ void Connection::updateReadInterestForBackpressure()
         channel_->disableReading();
         loop_->updateChannelEvent(channel_.get(), channel_->getEvents());
 
-        Metrics::conn_backpressure_paused.fetch_add(1, std::memory_order_relaxed);
         LOG_INFO("Connection fd=" + std::to_string(afd_)
             + " send queue high, pause reading");
     }
@@ -977,7 +971,6 @@ void Connection::updateReadInterestForBackpressure()
         channel_->enableReading();
         loop_->updateChannelEvent(channel_.get(), channel_->getEvents());
 
-        Metrics::conn_backpressure_resumed.fetch_add(1, std::memory_order_relaxed);
         LOG_INFO("Connection fd=" + std::to_string(afd_)
             + " send queue low, resume reading");
     }

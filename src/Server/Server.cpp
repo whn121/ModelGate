@@ -52,14 +52,14 @@ Server::~Server()
     stop();
 }
 
-bool Server::start() 
+bool Server::start()
 {
     if (stopStarted_ || started_.exchange(true)) return false;
     if (!creator_) { LOG_ERROR("Connection factory is not configured"); return false; }
-    //为了解耦吧函数传给iopt
+    // 将连接工厂交给 IO 线程池。
     if (creator_) iopool_.setbuildconn (creator_);
     // 创建监听socket
-    if (!listen_socket_.m_init(IP::ipv4, Proto::tcp)) 
+    if (!listen_socket_.m_init())
     {
         LOG_INFO("socket创建失败"); return false;
     }
@@ -88,7 +88,7 @@ bool Server::start()
 
     // 设置IO线程池的工作回调：将Task投递给业务线程池
     iopool_.setCallBack([this](Task&& task) { return task.control?controlpool_.submit(std::move(task)):workpool_.submit(std::move(task)); });
-    
+
     // 转发业务处理器给 IoThreadPool
     if (businessHandler_) iopool_.setBusinessHandler(businessHandler_);
 
@@ -118,7 +118,7 @@ void Server::stop()
     // 当前正常调用路径是 start() 已经返回。
     mainloop_.assertInLoopThread();
     mainloop_.stop();
-   
+
     // 2. 注销监听Channel, 再注销Acceptor
     if (acceptor_)
     {

@@ -22,5 +22,4 @@ class HttpProtocol final : public Protocol
     std::size_t max_body_;
     int error_status_ = 400;
     HttpRequest request_;
-    bool has_request_{false};
 };

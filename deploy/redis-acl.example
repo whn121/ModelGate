@@ -1,4 +1,1 @@
-# Load on a dedicated Redis deployment. Replace the password and prefix offline,
-# chmod 600, then configure redis.password_env with the corresponding secret.
-# This uses the default ACL user because ModelGate currently sends AUTH password.
-user default reset on >REPLACE_WITH_RANDOM_SECRET ~modelgate:* +auth +select +eval +time +get +set +del +pexpire +hget +hdel +hincrby +zadd +zrem +zcard +zscore +zremrangebyscore +type +hmget +hset +zcount +persist
+user default reset on >REPLACE_WITH_RANDOM_SECRET ~modelgate:* +auth +select +eval +time +get +set +del +exists +pexpire +hmget +hset +zadd +zrem +zscore +zremrangebyscore +zcount +type +persist

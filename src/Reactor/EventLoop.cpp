@@ -27,7 +27,7 @@ EventLoop::EventLoop() : owner_thread_id_ (std::this_thread::get_id())
         throw std::runtime_error("EventLoop initialization failed: " + std::string(strerror(error)));
     }
 
-    // 每 5 秒扫描一次，检查超过 60 秒无活动的连接
+    // 每 100ms 检查接收/响应截止，以及 60 秒空闲上限
     setTimer(100, [this] { checkIdleConnections(60); });
 }
 
@@ -160,7 +160,6 @@ void EventLoop::loop()
                     // 捕获后走这个连接自己的关闭流程, 其他连接照常处理。
                     try
                     {
-                        ch->setRevents(events_[i].events);
                         ch->handleEvent(events_[i].events); // 执行回调
                     }
                     catch(const std::exception& e)
@@ -187,7 +186,7 @@ void EventLoop::loop()
             }
         }
 
-        // 关键：swap 到局部变量，本轮事件处理完后由下一轮开头统一析构
+        // swap 到局部变量，下一轮开头统一析构，避开当前事件回调栈
         garbage.swap(pendingConnections_);
     }
     // Stop closes cross-thread admission under mtx_; execute all previously admitted callbacks.
@@ -469,7 +468,7 @@ void EventLoop::setTimer(int interval_ms, std::function<void()> cb)
         return;
     }
 
-    //设置周期：首次 interval_sec 后触发，之后每 interval_sec 触发一次
+    // 首次及后续触发均使用 interval_ms
     struct itimerspec its {};
     its.it_value.tv_sec = interval_ms / 1000;
     its.it_value.tv_nsec = (interval_ms % 1000) * 1000000L;
@@ -520,7 +519,7 @@ void EventLoop::checkIdleConnections(int timeout_sec)
     for (const auto& [fd, conn] : connections_)
     {
         if (conn->timedOut(std::chrono::steady_clock::now()) ||
-            (conn->idleTimeoutEnabled() && conn->idleSeconds() > timeout_sec))
+            conn->idleSeconds() > timeout_sec)
         {
             timeout_fds.push_back(fd);
         }

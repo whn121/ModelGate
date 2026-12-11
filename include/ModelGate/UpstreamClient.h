@@ -13,7 +13,7 @@ struct UpstreamResponse
 };
 struct StreamResult
 {
-    bool ok = false, headers_sent = false, body_sent = false, safe_retry = false;
+    bool ok = false, safe_retry = false;
     int status = 0;
     std::string error, body, retry_after;
 };

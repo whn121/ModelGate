@@ -23,7 +23,7 @@ struct Transfer
     std::shared_ptr<RequestContext> request;
     UpstreamClient::HeaderSink header_sink;
     UpstreamClient::DataSink data_sink;
-    bool stream = false, committed = false, body_sent = false, too_large = false, done = false,
+    bool stream = false, committed = false, too_large = false, done = false,
          callback_failed = false;
     int status = 0;
     std::size_t max_bytes = 8 * 1024 * 1024, header_bytes = 0;
@@ -191,7 +191,6 @@ std::size_t Body(char *p, size_t size, size_t count, void *user)
             }
             if (!t->data_sink(p, n))
                 return 0;
-            t->body_sent = true;
             return n;
         }
         if (n > t->max_bytes - t->body.size())
@@ -353,8 +352,6 @@ StreamResult UpstreamClient::Stream(const UpstreamConfig &u, const std::string &
         }
         const auto rc = curl_easy_perform(t.curl);
         r.status = t.status;
-        r.headers_sent = t.committed;
-        r.body_sent = t.body_sent;
         r.body = std::move(t.body);
         r.retry_after = t.retry_after;
         if (rc != CURLE_OK)

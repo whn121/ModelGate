@@ -1,5 +1,7 @@
 # ModelGate 最终审计
 
+> 本报告保留功能收口阶段（截至 `4508943`）的结论、源码位置和原始结果；后续工程清理与重新验收见 [CLEANUP.md](CLEANUP.md)。
+
 日期：2026-12-11。用户已明确授权以当前仓库 `6446d20205183434f3c8d725bece49dbe63a4efc` 为基线，无需 ZIP。原始只读审计、失败复现和验证完整保留在 `docs/validation/final-audit-current/PRE_REPAIR_*.md`，本报告描述最终实现与关闭状态，不覆盖历史。
 
 ## 1. 基线和范围

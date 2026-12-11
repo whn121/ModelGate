@@ -26,7 +26,9 @@ flowchart LR
 | JSON 权威 + 同事务实体投影 | 版本化加载/回滚一致，保留 SQL 查询价值 | 当前请求不读取实体投影；配置传播最终一致 |
 | WAL durable→COMMIT→checkpoint | 已持久记录可恢复，DB 主键幂等抵抗提交后崩溃 | API 不等待 fsync，未落盘队列可以丢 |
 
-**最终真实证据**：干净 Release 17/17（97.15s）、ASan/UBSan 17/17（89.35s）、TSan 在仅子进程关闭 ASLR 的兼容条件下 17/17（90.10s），默认 TSan 映射失败记录保留。真实 Redis 分钟边界 RPM=100/burst=1 的 20 次调用仅 1 成功；Redis 暂停下 120ms 截止约 121ms 返回且无上游调用。最终真实双 llama.cpp+Redis/MySQL/WAL 演示约 30.01s，显示实际回答、usage、OPEN/恢复和撤权。预发布版本的同机修复前后 64 格/1024 请求性能矩阵零错误，短样本端到端数据见 [PERFORMANCE.md](PERFORMANCE.md)，不宣称生产 QPS 或性能提升。
+**功能收口阶段的真实证据**：干净 Release 17/17（97.15s）、ASan/UBSan 17/17（89.35s）、TSan 在仅子进程关闭 ASLR 的兼容条件下 17/17（90.10s），默认 TSan 映射失败记录保留。真实 Redis 分钟边界 RPM=100/burst=1 的 20 次调用仅 1 成功；Redis 暂停下 120ms 截止约 121ms 返回且无上游调用。最终真实双 llama.cpp+Redis/MySQL/WAL 演示约 30.01s，显示实际回答、usage、OPEN/恢复和撤权。预发布版本的同机修复前后 64 格/1024 请求性能矩阵零错误，短样本端到端数据见 [PERFORMANCE.md](PERFORMANCE.md)，不宣称生产 QPS 或性能提升。
+
+清理后重新验收及发布见 [CLEANUP.md](CLEANUP.md)。
 
 明确边界：每连接一个 HTTP/1.x 请求，Content-Length 上传；无入站 TLS、Redis/MySQL TLS、Sentinel/Cluster 自动发现、GPU 调度、Agent 编排或 Web 管理后台。HTTP 错误重试默认关闭；跨实例撤权按轮询传播；TSan 是否有效完成必须查看真实验收结果。
 

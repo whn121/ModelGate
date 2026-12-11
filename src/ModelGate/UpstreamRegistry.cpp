@@ -52,14 +52,6 @@ bool UpstreamRegistry::HasModel(const std::string &m) const
             return true;
     return false;
 }
-std::vector<UpstreamConfig> UpstreamRegistry::All() const
-{
-    std::lock_guard<std::mutex> g(mutex_);
-    std::vector<UpstreamConfig> r;
-    for (const auto &e : upstreams_)
-        r.push_back(e.config);
-    return r;
-}
 std::vector<std::string> UpstreamRegistry::Models() const
 {
     std::lock_guard<std::mutex> g(mutex_);
@@ -68,11 +60,6 @@ std::vector<std::string> UpstreamRegistry::Models() const
         if (e.config.enabled && std::find(r.begin(), r.end(), e.config.model) == r.end())
             r.push_back(e.config.model);
     return r;
-}
-size_t UpstreamRegistry::Size() const
-{
-    std::lock_guard<std::mutex> g(mutex_);
-    return upstreams_.size();
 }
 size_t UpstreamRegistry::HealthyCount() const
 {

@@ -18,7 +18,7 @@ class AsyncLogger
 public:
     enum Level {INFO, WARN, ERROR};
 
-    static AsyncLogger& instance(); //单里入口
+    static AsyncLogger& instance();
 
     void log (Level level,const std::string& msg); //业务线程调用，只入队
     void stop(); //停止日志线程并 flush

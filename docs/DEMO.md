@@ -34,7 +34,7 @@ python3 -B scripts/demo_real_model.py --with-databases --output /tmp/modelgate-d
 
 脚本成功退出前断言关键业务结果；`--output` 保存不含 key/env/config 的 JSON 证据。stdout 也会打印真实回答，适合现场展示；不是只有 PASS。退出/异常时逆序 terminate/wait，超时 kill/wait，TemporaryDirectory 删除私有临时资源。
 
-2026-12-11 的实际运行记录见 [FINAL_VALIDATION.md](FINAL_VALIDATION.md)。0.5B CPU 模型的回答质量和缓存/延迟不能外推生产容量。
+功能收口阶段记录见 [FINAL_VALIDATION.md](FINAL_VALIDATION.md)，清理后的重跑见 [CLEANUP.md](CLEANUP.md)。0.5B CPU 模型的回答质量和缓存/延迟不能外推生产容量。
 
 ## 失败恢复
 

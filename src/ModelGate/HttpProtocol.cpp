@@ -57,7 +57,6 @@ bool parse_decimal(std::size_t &out, const std::string &value)
 
 ParseResult HttpProtocol::parse(Buffer &buffer)
 {
-    has_request_ = false;
     error_status_ = 400;
     const std::size_t available = buffer.getreadable();
     const char *data = buffer.peek();
@@ -159,7 +158,6 @@ ParseResult HttpProtocol::parse(Buffer &buffer)
         req.body = raw.substr(head_end + 4, content_length);
 
     request_ = std::move(req);
-    has_request_ = true;
     buffer.moveReadPtr(head_end + 4 + content_length);
     return ParseResult::OK;
 }
@@ -181,7 +179,6 @@ std::any HttpProtocol::getMessage()
 void HttpProtocol::reset()
 {
     request_ = HttpRequest{};
-    has_request_ = false;
 }
 
 std::optional<std::any> HttpProtocol::getErrorResponse()

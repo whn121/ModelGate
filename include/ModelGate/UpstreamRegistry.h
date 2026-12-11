@@ -12,9 +12,7 @@ class UpstreamRegistry
                               int probes = 1);
     std::optional<UpstreamConfig> Pick(const std::string &, const std::vector<std::string> &exclude = {});
     bool HasModel(const std::string &) const;
-    std::vector<UpstreamConfig> All() const;
     std::vector<std::string> Models() const;
-    std::size_t Size() const;
     std::size_t HealthyCount() const;
     void MarkHealthy(const std::string &, bool);
     void Report(const std::string &, bool failure, std::uint64_t epoch = 0, bool neutral = false);

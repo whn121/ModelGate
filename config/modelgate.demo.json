@@ -31,7 +31,9 @@
       "rpm": 0,
       "tpm": 0,
       "concurrency": 0
-    }
+    },
+    "receive_timeout_ms": 10000,
+    "rpm_burst": 1
   },
   "auth": {
     "enabled": false,

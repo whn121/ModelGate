@@ -11,7 +11,8 @@ void Channel::handleEvent(uint32_t events)
     {
         LOG_WARN("Channel error on fd=" + std::to_string(fd_) + " events=" + std::to_string(events));
 
-        if (closecallback_) closecallback_();
+        if (closecallback_)
+            closecallback_();
         return;
     }
 
@@ -44,17 +45,39 @@ void Channel::handleEvent(uint32_t events)
     }
 }
 
-void Channel::setEvents (uint32_t events) { events_ = events; }
-uint32_t Channel::getEvents () const { return events_; }
-void Channel::setRevents (uint32_t revents) { revents_ = revents; }
-uint32_t Channel::getRevents () const { return revents_; }
-void Channel::setreadCallBack (std::function<void()> cb) { readcallback_ = cb; }
-void Channel::setwriteCallBack (std::function<void()> cb) { writecallback_ = cb; }
-void Channel::setcloseCallBack (std::function<void()> cb) { closecallback_ = cb; }
-void Channel::enableReading () { events_ |= EPOLLIN; }
-void Channel::disableReading () { events_ &= ~EPOLLIN; } // 清理可读其他保留
-void Channel::enableWriting () { events_ |= EPOLLOUT; }
-void Channel::disableWriting () { events_ &= ~EPOLLOUT; }
-void Channel::disableAll () { events_ = 0; }
-bool Channel::isReading () const { return events_ & EPOLLIN; }
-bool Channel::isWriting () const { return events_ & EPOLLOUT; }
+void Channel::setEvents(uint32_t events)
+{
+    events_ = events;
+}
+uint32_t Channel::getEvents() const
+{
+    return events_;
+}
+void Channel::setreadCallBack(std::function<void()> cb)
+{
+    readcallback_ = cb;
+}
+void Channel::setwriteCallBack(std::function<void()> cb)
+{
+    writecallback_ = cb;
+}
+void Channel::setcloseCallBack(std::function<void()> cb)
+{
+    closecallback_ = cb;
+}
+void Channel::enableReading()
+{
+    events_ |= EPOLLIN;
+}
+void Channel::disableReading()
+{
+    events_ &= ~EPOLLIN;
+} // 清理可读其他保留
+void Channel::enableWriting()
+{
+    events_ |= EPOLLOUT;
+}
+void Channel::disableWriting()
+{
+    events_ &= ~EPOLLOUT;
+}

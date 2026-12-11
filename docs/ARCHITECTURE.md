@@ -19,6 +19,8 @@ flowchart LR
   P --> D[(MySQL)]
   C --> D
   D --> Q[配置 Poll → immutable Snapshot]
+  Q --> W
+  Q --> C
 ```
 
 ## 线程与所有权
@@ -33,13 +35,15 @@ flowchart LR
 | health / config / lease threads | 独立健康探测、配置轮询、Redis 续租；健康探测自身按上游串行 |
 | spool / writer / logger | WAL fdatasync、MySQL 批量事务、异步日志 |
 
+work、control、stream 是 `WorkThreadPool` 的三个独立实例；`IoThreadPool` 管理网络事件循环。
+
 网络对象由所属 loop 持有，异步 callback 捕获 weak_ptr 或显式业务持有的 shared_ptr。fd 只在 loop 最终关闭，epoll 使用 fd+generation 避免旧事件击中新连接。loop 的 eventfd 队列承载 IO 回调；WorkThreadPool/Connection 队列承载业务任务，职责不同。
 
 ## 一条请求
 
 `Acceptor::handleAccept → IoThreadPool::submit → Connection::read/drainFrames → HttpProtocol::parse → Task → WorkThreadPool → main.cpp handler → ModelGateService::Process → Authenticate/ACL/token policy → TrafficController::Acquire → Execute → UpstreamRegistry::Pick → UpstreamClient::Complete/Stream → Sink → Connection::sendRaw → runInLoop → Connection::enqueueEncoded → EPOLLOUT/send`。
 
-SSE 的 Process 仍先在 work pool 校验并准入，随后投到 stream pool 的 Execute。不存在 HandleStream；Handle 仅是复用 Process 的同步嵌入入口。
+SSE 的 Process 仍先在 work pool 校验并准入，随后投到 stream pool 的 Execute。Handle 是复用 Process 的同步嵌入入口。
 
 RequestContext 状态：RECEIVED→PARSED→AUTHENTICATED→VALIDATED→ADMITTED→ROUTING→UPSTREAM_ACTIVE→COMPLETED/FAILED/CANCELLED/TIMEOUT。枚举用于观察，非强制逐边状态机。Finalize 的 terminal CAS 让计数、Release 和审计尝试只执行一次。它不是远端 exactly-once，也不代表 socket/审计已经持久完成。
 
@@ -47,7 +51,7 @@ RequestContext 状态：RECEIVED→PARSED→AUTHENTICATED→VALIDATED→ADMITTED
 
 首字节时间在 Connection 保存，完整解析后传入 HttpRequest.received_at；默认 10000ms 接收总时限从连接建立开始，滴流不能刷新。请求执行 deadline=首字节+request_timeout_ms，业务/stream 排队还受 queue_timeout_ms；控制队列受 control_timeout_ms。Redis 使用 poll 驱动非阻塞 hiredis，等待/连接/AUTH/SELECT/回复共用剩余时间。Redis DNS 只在构造时解析，运行时重连用缓存数字地址。
 
-curl timeout 不超过剩余执行时间。sendRaw 的容量预占覆盖 pending callback、队列和 outBuffer，单块 16KiB，背压等待取绝对发送截止和慢读等待的较小值。连接额外仅留 100ms 错误传输宽限，IO 每 100ms 扫描，写回调也检查截止；不是硬实时调度承诺。排队超时不能再进入上游。
+curl timeout 不超过剩余执行时间。sendRaw 的容量预占覆盖 pending callback、队列和 outBuffer，单块 16KiB，背压等待取绝对发送截止和慢读等待的较小值。整个响应发送截止为执行截止加固定 100ms 收尾宽限，IO 每 100ms 扫描，写回调也检查截止；不是硬实时调度承诺。排队超时不能再进入上游。
 
 客户端断开、停机、续租失败或 steady 有效期过期使请求取消；curl progress/body/header 与路由/发送入口检查。HTTP 200/SSE header 提交后错误只能发送 event:error（若连接还可写），不改 HTTP 状态、不切上游重新生成、不伪造 DONE。租约释放表示上游/网关执行结束，发送缓冲仍可能待排空；这些连接继续受发送截止约束。
 

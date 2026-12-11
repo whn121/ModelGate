@@ -20,7 +20,7 @@
 
 
 // 表示一个 TCP 连接, 管理读写缓冲区、协议解析、回调投递
-class Connection : public std::enable_shared_from_this<Connection> 
+class Connection : public std::enable_shared_from_this<Connection>
 {
 public:
     Connection(int afd, std::unique_ptr<Channel> channel, EventLoop* loop,
@@ -31,9 +31,9 @@ public:
 
     void read();                                          // 处理读事件
     void write();                                         // 处理写事件
-    void sendResponse(const std::any& response);          // 发送响应（内部编码，兼容旧调用）
+    void sendResponse(const std::any& response);          // 编码并发送协议响应
 
-    // 发送**已编码**的字节。线程安全，可在任意线程调用（业务线程/engine 线程）。
+    // 发送已编码的字节，可在业务线程调用。
     // 设计意图：把序列化留在业务线程，IO 线程只做字节搬运与 flush，
     // 避免大响应包在 IO 线程上做 encode 阻塞 epoll。
     bool sendRaw(std::string data);
@@ -54,7 +54,6 @@ public:
     void setTaskInitializer(std::function<void(Task&,const std::string&)> f) { taskInitializer_=std::move(f); }
     Channel* getChannel();                                // 返回内部的 Channel 指针
     void setcloseCallback(std::function<void(int)> close);// 设置连接关闭回调
-    void myClose();                                       // 主动关闭连接
     void init();                                          // 初始化回调绑定
     void setCallBack(std::function<TaskQueue::PushResult(Task&&)> callback); // 设置业务处理回调
     void close();// 线程安全的关闭方法, 可以从任意线程调用
@@ -66,7 +65,6 @@ public:
     void onTaskComplete();
 
     // 业务处理回调：接收连接和解析后的消息, 由 Server 层注入
-    // 解决work知道协议,解耦不彻底的问题
     using BusinessHandler = std::function<void(std::shared_ptr<Connection>, const std::any&)>;
 
     void setBusinessHandler(BusinessHandler h) { businessHandler_ = std::move(h); }
@@ -83,8 +81,6 @@ public:
         return state_ == State::Connected;
     }
 
-    void setIdleTimeoutEnabled(bool enabled) { idleTimeoutEnabled_ = enabled; }
-    bool idleTimeoutEnabled() const { return idleTimeoutEnabled_; }
     void flushSendQueue(); // 异步发送
 
     void finishClose();     //真正关闭释放内存
@@ -102,7 +98,7 @@ public:
     // 直接在 loop 线程内执行。
     void forceCloseOnLoopStop();
 
-    
+
 private:
     std::function<void(Task&,const std::string&)> taskInitializer_;
     std::string peer_address_;
@@ -125,7 +121,7 @@ private:
     std::atomic<State> state_ {State::Connected};
 
     // 对端已经关闭发送方向, 但本端可能仍需处理已收到的请求并发送响应。
-    // 该变量只由所属 EventLoop 线程读写。
+    // 所属 EventLoop 写入，IO 和业务线程读取；FIN 会取消正在执行的请求。
     std::atomic<bool> peerReadClosed_{false};
     bool requestDispatched_ = false, responseFinished_ = false;
     std::mutex outputMutex_;
@@ -136,11 +132,10 @@ private:
     int receiveTimeoutMs_ = 10000;
     std::chrono::steady_clock::time_point acceptedAt_ = std::chrono::steady_clock::now(), firstByte_{};
     std::atomic<long long> responseDeadlineNs_{0};
-    bool idleTimeoutEnabled_ = true;
 
     // 已投递但尚未执行的发送回调数量。配合上面,防止任务刚投递到eventloop就关闭,然后看task没任务直接退出
     std::atomic<size_t> pendingSendCallbacks_{0};
-    
+
     void handleClose();      // 统一关闭入口 ,进入关闭状态,禁止新的io操作,移除epoll监听
 
     // 把已编码的字节放进发送队列并 flush。必须在所属 EventLoop 线程调用。
@@ -150,11 +145,11 @@ private:
     // 返回 false 表示连接已进入关闭流程（协议错误），调用方应停止继续读。
     bool drainFrames();
 
-    void handleTaskSubmitFailure(TaskQueue::PushResult result, bool preserveRunningTask = false); // 处理工作线程池拒绝任务：停止调度、取消等待任务并请求关闭
+    void handleTaskSubmitFailure(TaskQueue::PushResult result); // 处理工作线程池拒绝任务：停止调度、取消等待任务并请求关闭
 
     void maybeFinishAfterPeerEof(); // 专门负责判断 对端发送方向关闭后, 业务任务是否完成,待执行发送回调是否归零, 以及响应缓冲是否排空,都满足进入关闭流程
 
-    BusinessHandler businessHandler_;  //  解决work知道协议,解耦不彻底的问题 是一个函数指针 
+    BusinessHandler businessHandler_;
 
     // 活跃检测,超时踢人 减少一个额外线程的开销
     std::chrono::steady_clock::time_point last_active_{std::chrono::steady_clock::now()};
@@ -189,7 +184,7 @@ private:
 
     // 单连接待发送队列上限
     static constexpr size_t MAX_SEND_QUEUE_BYTES = 64 * 1024 * 1024;
-   
+
     // 写缓冲高水位：超过就断开连接, 防止客户端只读不写把服务器内存吃光
     static constexpr size_t HIGH_WATER_MARK = 64 * 1024 * 1024;  // 64MB
 

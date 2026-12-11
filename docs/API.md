@@ -7,15 +7,17 @@
 - Agent：`Authorization: Bearer <AGENT_KEY>`，要求 Agent 和 key 都启用且未过期。
 - 管理：同一个 Bearer 头，值必须等于 `MODELGATE_ADMIN_KEY`（或 `auth.admin_key_env`），与 Agent key 独立。
 
+管理接口始终需要管理 key，不受 Agent 认证开关影响。
+
 Key 只在创建/轮换响应中返回一次。数据库保存 SHA-256 摘要，不保存明文。`expires_at` 用 Unix 秒，审计查询的 `from/to` 用 Unix 毫秒。
 
 ## Agent API
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/healthz` | 存活、健康上游数、活跃请求、配置版本 |
+| GET | `/healthz` | 存活摘要、健康上游数、活跃请求、配置版本；不是依赖就绪保证 |
 | GET | `/v1/models` | 当前 Agent 可用且有启用上游的模型 |
-| GET | `/metrics` | Prometheus 文本；需要管理 key |
+| GET | `/metrics` | Prometheus 文本；auth.enabled=true 时需要管理 key |
 | POST | `/v1/chat/completions` | JSON 或 SSE |
 
 ```bash
@@ -138,7 +140,7 @@ data: {"error":{"code":"STREAM_ABORTED_AFTER_BYTES"},"request_id":"..."}
 
 RPM 速率=rpm/60秒，容量=min(rpm,traffic.rpm_burst)，默认 burst=1；TPM 速率=tpm/60秒、容量=tpm。三个 scope 同时检查；拒绝不扣业务额度。不是整分钟重置，也不是严格滑动窗口。RPM 成功准入不退款；TPM 按实际 usage 调整，缺失/失租/未知结果保留预留，超额形成欠账。显式提高 burst 接受更大突发。
 
-接收总时限默认 10s，执行从首字节起计算；超时任务不再调用上游。网络层会关闭超时连接，小超时错误有固定 100ms 发送宽限；已提交 SSE 不保证还能发送错误事件。客户端 FIN 按取消处理，不支持通用半关闭等待响应。
+接收总时限默认 10s，执行从首字节起计算；超时任务不再调用上游。网络层会关闭超时连接，整个响应发送截止为执行截止加固定 100ms 收尾宽限；已提交 SSE 不保证还能发送错误事件。客户端 FIN 按取消处理，不支持通用半关闭等待响应。
 
 管理写成功表示配置事务完成并发布本实例快照；其他实例 Poll 最终一致。轮换/禁用只影响新请求，旧 SSE 保留快照；DB 失联节点可能继续接受旧 key，以 stale 指标显示。若客户端在写事务中超时，应重新查询版本，不能假定写入没有发生。配置总量 2MiB，超限 400。
 

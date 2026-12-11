@@ -27,9 +27,8 @@ struct RequestContext
         CANCELLED,
         TIMEOUT
     };
-    std::string request_id = RandomId(), agent_id, model, upstream_id, error, cancel_reason;
-    bool stream = false, admitted = false, audit_recorded = false;
-    int http_status = 0;
+    std::string request_id = RandomId(), agent_id, model, upstream_id;
+    bool stream = false, admitted = false;
     long long request_time = UnixMillis();
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now(),
                                           deadline = std::chrono::steady_clock::time_point::max();

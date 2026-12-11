@@ -855,8 +855,6 @@ void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const 
                                                  : RequestContext::State::FAILED;
     if (!c->Finish(state))
         return;
-    c->http_status = status;
-    c->error = error;
     const auto latency =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c->start).count();
     if (c->admitted)
@@ -917,7 +915,6 @@ void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const 
                    {"error", error},
                    {"latency_ms", latency}}
                   .dump()));
-    c->audit_recorded = true;
     ++audit_total_;
 }
 HttpResponse ModelGateService::Handle(const HttpRequest &r)

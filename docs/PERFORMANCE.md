@@ -1,4 +1,6 @@
 # 修复前后同机短样本矩阵
+
+> 本报告保留功能收口阶段（截至 `4508943`）的结论、源码位置和原始结果；后续工程清理与重新验收见 [CLEANUP.md](CLEANUP.md)。
 基线 6446d20 的旧 Release 与预发布 Release2 二进制；同一个负载脚本、每格 16 请求、并发 4、相同 prompt/temperature=0/max_tokens=8，JSON/SSE 各独立预热。两个完整矩阵分别使用明确 Python Mock、同一个独立真实 llama.cpp/Qwen2.5-0.5B。Redis/MySQL 使用隔离临时实例。
 最后封包前另加 bucket 时钟回拨 TTL 防护（正常时间路径不变），最终二进制与矩阵的 Release2 SHA 不同；未重跑矩阵，不把样本标成最终二进制测量。
 
