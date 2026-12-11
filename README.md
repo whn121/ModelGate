@@ -1,74 +1,121 @@
 # ModelGate
 
-面向多 Agent 应用的 C++17 统一模型接入与流量治理网关。Agent 通过 OpenAI-compatible HTTP API 使用逻辑模型，无需持有上游地址/凭证；网关完成认证、模型权限、准入、路由、JSON/SSE 转发、健康治理和审计。保留 Linux epoll/Reactor 网络基础，不负责 Agent 编排、模型推理、GPU 调度或 KV Cache。
+ModelGate 是一个 C++17 模型接入和流量治理网关。业务服务通过 OpenAI-compatible HTTP API 使用逻辑模型，上游地址和凭证由网关管理。
 
+它负责鉴权、模型权限、配额、路由、非流式/SSE 转发、健康检查和审计；不负责 Agent 编排、模型推理、GPU 调度。
+
+## 架构
+
+```text
+Client / Agent
+      |
+      v
+ModelGate
+  HTTP parser -> RequestContext -> auth -> quota -> router
+      |                                   |
+      |                                   +-- Redis: shared RPM/TPM/concurrency leases
+      +-- libcurl -> model service
+      |
+      +-- MySQL: identities/config/audit/usage
 ```
-Agents -> ModelGate (HTTP/Auth/Quota/Router/Lifecycle) -> model services
-                 |                    |
-              Redis                MySQL
-          shared quotas       identities/config/audit/usage
-```
 
-核心能力：
+网络层保留原来的 epoll/Reactor、Connection、Buffer、IO/Worker 线程池。业务层分为 HTTP、路由、上游客户端、配额、Redis、MySQL、审计 WAL 和请求生命周期几部分。
 
-- 一个请求处理入口、一次 JSON 解析、一次认证、一次原子准入、CAS 唯一终态。
-- 入站 Agent key 与上游 key 分离；高熵随机 key、SHA-256 摘要、模型 ACL、轮换、禁用和过期。
-- 非流式有界响应、连接/整体超时；SSE 真实逐块转发、断开取消、发送链路容量预留和高低水位背压。
-- 有界普通、控制面和 SSE 独立线程池；在 IO loop 销毁前排空异步任务。
-- Redis Lua 共享 Global/Agent/Agent+Model RPM、TPM 预留和并发租约；唯一 ID、TTL、续租、幂等释放、默认故障拒绝。
-- MySQL 8 参数化持久化身份/配置、配置版本/回滚、后台事务批次审计和真实 usage；队列有界、失败可观察。
-- 独立管理认证的 HTTP API；不可变快照热更新，多实例轮询配置版本。
-- 健康检查、轮询、CLOSED/OPEN/HALF_OPEN 断路；默认仅安全的连接前重试，SSE 提交后不透明重试。
-- 请求/上游/线程池/配额/持久化指标及有界样本 P50/P95/P99。
+## 功能
 
-## 当前实现
+- OpenAI-compatible `/v1/chat/completions`，支持非流式和 SSE。
+- 入站 Agent key 与上游 key 分离；SHA-256 摘要、模型 ACL、轮换、禁用和过期。
+- 多模型、多上游轮询；健康检查、摘除、恢复和断路状态。
+- 非流式完整响应；SSE 逐块转发，客户端断开时取消上游。
+- 启动配置和动态配置快照；配置版本、乐观锁和回滚。
+- Redis 共享配额（RPM/TPM/并发租约）、连接池和续租。
+- MySQL 身份、配置、审计和 usage 持久化；可选本地审计 WAL。
+- Prometheus 文本指标、请求 ID、线程池和队列统计。
 
-有界 Redis 连接池、批量续租、队列主动过期、独立控制池、可选 Audit WAL、配置同步指标、来源认证保护和模型输出策略均已接入请求链路。当前架构与安全边界见 [架构说明](docs/round2/ARCHITECTURE.md) 和 [配置/API 增量](docs/round2/API_AND_CONFIG.md)；本次修复与实际回归见 [收口记录](docs/CLOSEOUT.md)。
+## 构建
 
-## 构建和启动
-
-Ubuntu 24.04 / Linux：
+Ubuntu 24.04 依赖：
 
 ```bash
-sudo apt-get install -y build-essential cmake libcurl4-openssl-dev nlohmann-json3-dev \
-  libssl-dev libhiredis-dev default-libmysqlclient-dev redis-server mysql-server
-cmake -S . -B build-local -DCMAKE_BUILD_TYPE=Release
-cmake --build build-local -j4
+sudo apt-get install -y build-essential cmake libcurl4-openssl-dev \
+  nlohmann-json3-dev libssl-dev libhiredis-dev default-libmysqlclient-dev \
+  redis-server mysql-server
+```
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+```
+
+如果只跑基础单元测试，Redis 和 MySQL 可以不启动；完整集成测试需要本地 Redis 7 和 MySQL 8。
+
+## 运行
+
+默认示例开启了 Agent 认证：
+
+```bash
 export MODELGATE_ADMIN_KEY="$(openssl rand -hex 32)"
-./build-local/modelgate --config=config/modelgate.example.json
+./build/modelgate --config=config/modelgate.example.json
 ```
 
-默认监听 127.0.0.1:8080，认证开启。示例 Agent 列表为空：按 [API](docs/API.md) 与 [当前配置说明](docs/round2/API_AND_CONFIG.md) 读取配置版本，创建 Agent，再生成仅展示一次的 key。上游需单独运行。Redis/MySQL 在基础示例中默认关闭；启用方法、迁移、环境变量和完整本地 Compose 见 [部署说明](docs/DEPLOYMENT.md)。
+示例配置里的 `agents` 为空。第一次使用要通过管理 API 创建 Agent 和 key，然后才能调用 `/v1/chat/completions`。接口和示例见 [docs/API.md](docs/API.md)。
+
+快速查看 Mock 转发、SSE 和指标，可以直接运行：
 
 ```bash
-curl -H "Authorization: Bearer $AGENT_KEY" -H 'Content-Type: application/json' \
-  -d '{"model":"local-model-a","messages":[{"role":"user","content":"你好"}],"stream":true,"max_tokens":64}' \
-  -N http://127.0.0.1:8080/v1/chat/completions
-ctest --test-dir build-local --output-on-failure
+python3 scripts/demo_modelgate.py
 ```
 
-匿名本地 Mock 演示使用 `config/modelgate.demo.json`，不能作为生产配置；`scripts/echo_upstream.py` 是测试替身，绝不代表真实模型。
+这个脚本使用临时的匿名配置和三个 test double，不代表真实模型。
 
-## 交付文档
+## 配置
 
-| 内容 | 文档 |
-|---|---|
-| 基线问题与真实调用链 | [审查](docs/REVIEW.md) |
-| 当前线程、Redis 并发、队列、WAL、配置传播 | [架构](docs/round2/ARCHITECTURE.md) |
-| Agent/管理 API、认证、示例和错误码 | [API](docs/API.md) |
-| 依赖、构建、启动 | [部署](docs/DEPLOYMENT.md) |
-| WAL 权限、迁移 002、代理与安全部署 | [当前配置](docs/round2/API_AND_CONFIG.md) / [安全部署](docs/round2/SECURE_DEPLOYMENT.md) |
-| 本次修复、测试、清理与交付 | [收口记录](docs/CLOSEOUT.md) |
-| 历史同条件性能、一小时负载与模型验收 | [性能](docs/round2/PERFORMANCE.md) / [长稳](docs/round2/LONG_RUN.md) / [真实模型](docs/REAL_MODEL_ACCEPTANCE.md) |
-| 历史工程记录（保留供核验） | [第一轮](docs/TEST_REPORT.md) / [第二轮](docs/round2/TEST_REPORT.md) |
+- `config/modelgate.example.json`：默认示例，认证开启，Redis/MySQL 关闭。
+- `config/modelgate.demo.json`：本地匿名 Mock 演示。
+- `config/modelgate.compose.json`：Compose 全栈配置。
 
-## 当前限制
+上游指向任意 OpenAI-compatible 服务：
 
-TPM 按显式 token budget 预留，再按上游 usage 结算；没有 tokenizer，调用者低报或真实 usage 超出预留时不能保证实际 Token 硬上限。没有 usage 就记录 NULL/unavailable，不用 bytes/4 冒充真实用量。
+```json
+{
+  "name": "local-a-1",
+  "model": "local-model-a",
+  "base_url": "http://127.0.0.1:18081/v1",
+  "timeout_ms": 30000,
+  "enabled": true
+}
+```
 
-审计默认使用内存队列，可选开启本地WAL，已确认刷盘记录支持崩溃重放；API不等待fsync，未刷盘队列仍可能丢失，磁盘上限/错误采用drop-new-batch并计数。跨实例配置按周期传播，撤销权限不是瞬时全局生效。HTTP 仅 Content-Length 上传、每连接一个请求、Connection: close；不支持 HTTP/2、入站 TLS 或上传后半关闭。Redis/MySQL 客户端 TLS、Sentinel/Cluster 自动发现未提供。管理查询使用独立有界控制工作池，普通/控制/SSE队列主动清理过期任务。
+Redis、MySQL、WAL 和动态配置字段见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 
-已完成本机一小时 Mock 推理长稳；生产容量、多机网络和真实服务计费边界未认证；短测 QPS 只能代表明确环境中的网关/Mock 路径。本次实际验收与未验证部分以 [收口记录](docs/CLOSEOUT.md) 为准，不沿用旧提交的性能或验收结论。
+## 测试
 
-发布包从已提交的 Git 快照生成：`python3 scripts/package.py --binary <Release构建目录>/modelgate`。
-包内保留源码、测试、配置、迁移、必要文档和逐文件校验清单；历史原始验证输出留在 Git，构建目录、日志和本机缓存不入包。
+```bash
+ctest --test-dir build --output-on-failure
+```
+
+默认包含 HTTP parser、路由、配置、配额、WAL、deadline、MySQL 持久化和 Redis/治理集成测试。测试列表和手动测试命令见 [docs/TESTING.md](docs/TESTING.md)。
+
+## 真实模型
+
+本机 llama.cpp + Qwen2.5-0.5B 做过非流式、SSE、双上游故障切换和客户端断开验收。记录见 [docs/REAL_MODEL_ACCEPTANCE.md](docs/REAL_MODEL_ACCEPTANCE.md)。
+
+这是 0.5B CPU 模型的本机结果，不是生产 QPS 或 TTFT。
+
+## 文档
+
+- [架构与线程模型](docs/ARCHITECTURE.md)
+- [HTTP API](docs/API.md)
+- [部署和依赖](docs/DEPLOYMENT.md)
+- [测试](docs/TESTING.md)
+- [真实模型验收](docs/REAL_MODEL_ACCEPTANCE.md)
+
+## 边界
+
+- 只支持 HTTP/1.0、HTTP/1.1 和 `Content-Length` 上传；每连接一个请求，响应 `Connection: close`。
+- 不提供内置 TLS，部署时由 Nginx/负载均衡器终止 TLS。
+- TPM 是准入预留，不是 tokenizer 计算出的硬上限；没有上游 usage 时不做假账。
+- Redis/MySQL 客户端没有内置 TLS、Sentinel/Cluster 自动发现。
+- 审计 WAL 默认关闭；开启后 API 不等待 fsync，进程崩溃仍可能丢失未刷盘队列。
+- 真实模型验收只覆盖本机 0.5B 模型，生产容量、多机网络和计费边界未验证。

@@ -1,4 +1,0 @@
--- Found CURL: /usr/lib/x86_64-linux-gnu/libcurl.so (found suitable version "8.5.0", minimum required is "7.85")  
--- Configuring done (2.8s)
--- Generating done (0.0s)
--- Build files have been written to: /tmp/modelgate-sanitize
