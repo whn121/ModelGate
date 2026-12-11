@@ -1,4 +1,5 @@
 #include "ModelGateService.h"
+#include "Logger/AsyncLogger.h"
 #include "Metrics/Metrics.h"
 #include "UpstreamClient.h"
 #include <algorithm>
@@ -615,7 +616,10 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
     if (!traffic_.Acquire(ctx, al, ml, budget, lease, error,
                           Limits{s->config.rpm_limit, s->config.tpm_limit, s->config.max_concurrency}))
     {
-        reject(error.rfind("REDIS_", 0) == 0 ? 503 : 429, error);
+        reject(error == "REDIS_DEADLINE"                                         ? 504
+               : (error.rfind("REDIS_", 0) == 0 || error == "QUOTA_STATE_ERROR") ? 503
+                                                                                 : 429,
+               error);
         return;
     }
     ctx->admitted = true;
@@ -628,7 +632,8 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
         body["stream_options"]["include_usage"] = true;
         Task task;
         task.enqueued = ctx->start;
-        task.deadline = ctx->start + std::chrono::milliseconds(s->config.queue_timeout_ms);
+        task.deadline =
+            std::min(ctx->deadline, ctx->start + std::chrono::milliseconds(s->config.queue_timeout_ms));
         task.onExpire_ = [this, ctx, lease, sink, done]
         {
             try
@@ -700,7 +705,7 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
         std::vector<std::string> tried;
         for (int attempt = 0; attempt < s->config.retry_attempts; ++attempt)
         {
-            if (stopping_ || ctx->cancelled || !ctx->client_alive())
+            if (stopping_ || ctx->cancelled || !ctx->LeaseAlive() || !ctx->client_alive())
             {
                 ctx->cancelled = true;
                 fail(499, "REQUEST_CANCELLED");
@@ -732,6 +737,9 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
                     *u, body,
                     [&](int, const std::string &)
                     {
+                        if (!ctx->LeaseAlive() || ctx->cancelled ||
+                            std::chrono::steady_clock::now() >= ctx->deadline)
+                            return false;
                         committed = true;
                         return sink("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; "
                                     "charset=utf-8\r\nCache-Control: no-cache\r\nConnection: "
@@ -742,7 +750,9 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
                     {
                         if (stopping_)
                             ctx->cancelled = true;
-                        return !ctx->cancelled && sink(Chunk(std::string(p, n)));
+                        return !ctx->cancelled && ctx->LeaseAlive() &&
+                               std::chrono::steady_clock::now() < ctx->deadline &&
+                               sink(Chunk(std::string(p, n)));
                     },
                     ctx, s->config.response_max_bytes);
                 status = result.status;
@@ -767,13 +777,20 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
                                         .count();
             const bool failure =
                 (!ok || status >= 500 || status == 429) && !ctx->cancelled && ctx->client_alive();
-            s->router->Report(u->name, failure, u->circuit_epoch);
+            s->router->Report(u->name, failure, u->circuit_epoch,
+                              ctx->cancelled || !ctx->LeaseAlive() || !ctx->client_alive() ||
+                                  std::chrono::steady_clock::now() >= ctx->deadline);
             if (failure)
                 ++upstream_errors_;
-            if (ctx->cancelled || !ctx->client_alive())
+            if (ctx->cancelled || !ctx->LeaseAlive() || !ctx->client_alive())
             {
                 ctx->cancelled = true;
                 Finalize(ctx, lease, 499, "REQUEST_CANCELLED");
+                return;
+            }
+            if (std::chrono::steady_clock::now() >= ctx->deadline)
+            {
+                fail(504, "UPSTREAM_TIMEOUT");
                 return;
             }
             if (!committed && attempt + 1 < s->config.retry_attempts &&
@@ -807,7 +824,12 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
                 out = Error(status, "UPSTREAM_HTTP_" + std::to_string(status));
                 out.headers.emplace_back("X-Request-Id", ctx->request_id);
                 if (!retry_after.empty())
+                {
+                    out.headers.erase(std::remove_if(out.headers.begin(), out.headers.end(),
+                                                     [](const auto &h) { return h.first == "Retry-After"; }),
+                                      out.headers.end());
                     out.headers.emplace_back("Retry-After", retry_after);
+                }
             }
             if (!sink(out.serialize()))
                 ctx->cancelled = true;
@@ -854,6 +876,13 @@ void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const 
             ++limited_;
     }
     traffic_.Release(lease, c->usage.is_object() ? c->usage.at("total_tokens").get<long long>() : -1);
+    if (c->usage.is_object())
+    {
+        ++usage_requests_;
+        prompt_tokens_ += c->usage.at("prompt_tokens").get<long long>();
+        completion_tokens_ += c->usage.at("completion_tokens").get<long long>();
+        total_tokens_ += c->usage.at("total_tokens").get<long long>();
+    }
     {
         std::lock_guard<std::mutex> g(metrics_mutex_);
         latencies_.push_back(latency);
@@ -878,6 +907,16 @@ void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const 
                           {"cancel_reason", state == RequestContext::State::CANCELLED ? error : ""},
                           {"usage", c->usage},
                           {"usage_source", c->usage.is_object() ? "upstream" : "unavailable"}});
+    LOG_INFO((json{{"event", "request_finalized"},
+                   {"request_id", c->request_id},
+                   {"agent_id", c->agent_id},
+                   {"model", c->model},
+                   {"upstream", c->upstream_id},
+                   {"status", status},
+                   {"state", name},
+                   {"error", error},
+                   {"latency_ms", latency}}
+                  .dump()));
     c->audit_recorded = true;
     ++audit_total_;
 }
@@ -915,6 +954,10 @@ HttpResponse ModelGateService::Handle(const HttpRequest &r)
 std::string ModelGateService::MetricsText()
 {
     std::ostringstream o;
+    o << "modelgate_requests_with_usage_total " << usage_requests_
+      << "\nmodelgate_prompt_tokens_total " << prompt_tokens_
+      << "\nmodelgate_completion_tokens_total " << completion_tokens_
+      << "\nmodelgate_usage_tokens_total " << total_tokens_ << "\n";
     o << "modelgate_requests_total " << requests_ << "\nmodelgate_requests_success_total " << success_
       << "\nmodelgate_requests_failed_total " << failed_ << "\nmodelgate_requests_limited_total " << limited_
       << "\nmodelgate_requests_cancelled_total " << cancelled_ << "\nmodelgate_active_requests " << active_

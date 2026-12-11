@@ -1,0 +1,17 @@
+{
+  "mode": "asan",
+  "stage": "configure",
+  "command": [
+    "cmake",
+    "-S",
+    "/home/whn/ModelGate",
+    "-B",
+    "/tmp/modelgate-delivery-asan2",
+    "-DCMAKE_BUILD_TYPE=Debug",
+    "-DMODELGATE_SANITIZE=ON"
+  ],
+  "utc": "2026-12-11T11:20:42.557520+00:00",
+  "elapsed_sec": 4.774122210990754,
+  "exit_code": 0,
+  "log": "docs/validation/final/asan2-configure.log"
+}

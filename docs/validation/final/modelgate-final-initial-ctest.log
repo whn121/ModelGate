@@ -1,0 +1,155 @@
+Internal ctest changing into directory: /tmp/modelgate-final-work
+Test project /tmp/modelgate-final-work
+      Start  1: http_parser
+      Start  2: router
+ 1/16 Test  #1: http_parser ......................   Passed    0.00 sec
+      Start  3: config
+ 2/16 Test  #3: config ...........................   Passed    0.00 sec
+      Start  4: traffic
+ 3/16 Test  #2: router ...........................   Passed    0.02 sec
+      Start  5: quota_regression
+ 4/16 Test  #5: quota_regression .................   Passed    0.42 sec
+      Start  6: persistence_queue
+ 5/16 Test  #6: persistence_queue ................   Passed    0.11 sec
+      Start  7: wal_format
+ 6/16 Test  #7: wal_format .......................   Passed    0.31 sec
+      Start  8: deadlines
+ 7/16 Test  #8: deadlines ........................   Passed    0.05 sec
+      Start  9: integration_round2
+ 8/16 Test  #9: integration_round2 ...............***Failed    0.21 sec
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_round2.py", line 160, in <module>
+    if __name__=='__main__':main()
+                            ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_round2.py", line 16, in main
+    upstream=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socketserver.py", line 453, in __init__
+    self.socket = socket.socket(self.address_family,
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socket.py", line 233, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+PermissionError: [Errno 1] Operation not permitted
+
+      Start 10: integration_stream
+ 9/16 Test #10: integration_stream ...............***Failed    0.10 sec
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_stream.py", line 208, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_stream.py", line 123, in main
+    echo_port = free_port()
+                ^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/integration_stream.py", line 25, in free_port
+    s = socket.socket()
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socket.py", line 233, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+PermissionError: [Errno 1] Operation not permitted
+
+      Start 11: integration_quota
+10/16 Test  #4: traffic ..........................   Passed    1.32 sec
+      Start 12: integration_failover
+11/16 Test #11: integration_quota ................***Failed    0.10 sec
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_quota.py", line 163, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_quota.py", line 108, in main
+    echo_port, gate_port = free_port(), free_port()
+                           ^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/integration_quota.py", line 21, in free_port
+    s = socket.socket()
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socket.py", line 233, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+PermissionError: [Errno 1] Operation not permitted
+
+      Start 13: integration_bind
+12/16 Test #13: integration_bind .................***Failed    0.10 sec
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_bind.py", line 95, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_bind.py", line 62, in main
+    port = free_port()
+           ^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/integration_bind.py", line 20, in free_port
+    s = socket.socket()
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socket.py", line 233, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+PermissionError: [Errno 1] Operation not permitted
+
+      Start 14: integration_cli
+13/16 Test #12: integration_failover .............***Failed    0.10 sec
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_failover.py", line 158, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_failover.py", line 108, in main
+    bad_port, good_port, gate_port = free_port(), free_port(), free_port()
+                                     ^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/integration_failover.py", line 21, in free_port
+    s = socket.socket()
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socket.py", line 233, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+PermissionError: [Errno 1] Operation not permitted
+
+      Start 15: integration_faults
+14/16 Test #14: integration_cli ..................   Passed    0.05 sec
+      Start 16: integration_governance
+15/16 Test #15: integration_faults ...............***Failed    0.11 sec
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_faults.py", line 209, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_faults.py", line 77, in main
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socketserver.py", line 453, in __init__
+    self.socket = socket.socket(self.address_family,
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socket.py", line 233, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+PermissionError: [Errno 1] Operation not permitted
+
+16/16 Test #16: integration_governance ...........***Failed    0.12 sec
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_governance.py", line 240, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_governance.py", line 19, in main
+    up = port()
+         ^^^^^^
+  File "/home/whn/ModelGate/tests/support.py", line 20, in port
+    with socket.socket() as s:
+         ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socket.py", line 233, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+PermissionError: [Errno 1] Operation not permitted
+
+
+56% tests passed, 7 tests failed out of 16
+
+Label Time Summary:
+faults           =   0.11 sec*proc (1 test)
+load             =   0.11 sec*proc (1 test)
+multi_process    =   0.12 sec*proc (1 test)
+mysql            =   0.32 sec*proc (2 tests)
+redis            =   0.32 sec*proc (2 tests)
+round2           =   0.21 sec*proc (1 test)
+wal              =   0.21 sec*proc (1 test)
+
+Total Test time (real) =   1.60 sec
+
+The following tests FAILED:
+	  9 - integration_round2 (Failed)
+	 10 - integration_stream (Failed)
+	 11 - integration_quota (Failed)
+	 12 - integration_failover (Failed)
+	 13 - integration_bind (Failed)
+	 15 - integration_faults (Failed)
+	 16 - integration_governance (Failed)
+Errors while running CTest

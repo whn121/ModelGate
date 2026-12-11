@@ -19,7 +19,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, default=ROOT / 'dist/ModelGate-release.zip')
     parser.add_argument('--binary', type=Path)
-    parser.add_argument('--base', default='8977cb1')
+    parser.add_argument('--base', default='6446d20')
     args = parser.parse_args()
     if git('status', '--porcelain').strip():
         raise SystemExit('Commit the reviewed working tree before packaging.')

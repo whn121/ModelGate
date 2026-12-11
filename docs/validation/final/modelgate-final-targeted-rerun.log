@@ -1,0 +1,61 @@
+Internal ctest changing into directory: /tmp/modelgate-final-work
+UpdateCTestConfiguration  from :/tmp/modelgate-final-work/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/tmp/modelgate-final-work/DartConfiguration.tcl
+Test project /tmp/modelgate-final-work
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 9
+    Start  9: integration_round2
+
+9: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-work/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_round2.py"
+9: Working Directory: /tmp/modelgate-final-work
+9: Test timeout computed to be: 180
+test 10
+    Start 10: integration_final
+
+10: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-work/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_final.py"
+10: Working Directory: /tmp/modelgate-final-work
+10: Test timeout computed to be: 180
+9: Socket-source failure quarantine, forged XFF ignored, valid keys usable on attacked source: PASS
+9: Saturated data workers: queued tasks expire/close promptly, no upstream calls; control pool stays live: PASS
+10: REAL Redis atomic rejection/duplicate/refund/debt TTL/expired refund/key type/deadline recovery: PASS
+10: Redis paused: request deadline=120ms elapsed_ms=121.464 status=504, zero upstream calls: PASS
+9: MySQL control-plane lock does not occupy data workers: PASS
+10: Absolute receive timeout silent elapsed_ms=301.298: PASS
+10: Absolute receive timeout header elapsed_ms=251.749: PASS
+10: Absolute receive timeout body elapsed_ms=251.603: PASS
+10: SSE flood slow reader: 300ms request deadline overrides 5000ms per-write wait: PASS
+10: HTTP-date Retry-After: one header, no unsafe fallback retry: PASS
+9: All control workers blocked in MySQL: queued control task expires, data request still succeeds: PASS
+10: 2MiB accumulated config cap: rejected version unchanged; restart+rollback projections; request_id log/audit linkage: PASS
+9: CONFIG_PROPAGATION_MS {"count": 8, "values": [51.3645729952259, 110.38347899739165, 95.13921399775427, 91.90030700119678, 89.6672300004866, 81.73283400537912, 79.35894500405993, 83.53394099685829], "max": 110.38347899739165}
+9: B-only MySQL account outage: stale old snapshot survives; A publishes; B unlock reconnects/converges: PASS
+9: REAL WAL: confirmed fdatasync -> MySQL down -> SIGKILL -> scan/replay -> one audit and usage row -> restart idempotency: PASS
+9: MySQL recovery: stale flag clears and second instance converges to later config: PASS
+9: POOL_EXHAUSTION {"redis_errors_total":0,"redis_operation_p50_seconds":0.000154,"redis_operation_p95_seconds":0.000154,"redis_operation_p99_seconds":0.000154,"redis_operation_seconds_sum":0.268164,"redis_operations_total":2,"redis_pool_capacity":1,"redis_pool_in_use":0,"redis_pool_timeouts_total":1,"redis_pool_wait_p50_seconds":0.0,"redis_pool_wait_p95_seconds":0.0,"redis_pool_wait_p99_seconds":0.0,"redis_pool_wait_seconds_sum":0.020078,"redis_reconnects_total":1}
+9: LEASE_RENEWAL {"active_leases":128,"algorithm":"token_bucket","concurrency_limited_total":0,"distributed":true,"lease_release_failed_total":0,"lease_renew_failed_total":0,"lease_renew_skipped_total":0,"quota_state_errors_total":0,"redis_errors_total":0,"redis_operation_p50_seconds":0.00053,"redis_operation_p95_seconds":0.000943,"redis_operation_p99_seconds":0.00134,"redis_operation_seconds_sum":0.216584,"redis_operations_total":4736,"redis_pool_capacity":4,"redis_pool_in_use":0,"redis_pool_timeouts_total":0,"redis_pool_wait_p50_seconds":0.0,"redis_pool_wait_p95_seconds":0.0,"redis_pool_wait_p99_seconds":0.0,"redis_pool_wait_seconds_sum":0.0,"redis_reconnects_total":1,"rpm_burst":1,"rpm_limited_total":0,"tpm_limited_total":0}
+9: RENEW_RELEASE_RACE {"active_leases":0,"algorithm":"token_bucket","concurrency_limited_total":0,"distributed":true,"lease_release_failed_total":0,"lease_renew_failed_total":0,"lease_renew_skipped_total":6,"quota_state_errors_total":0,"redis_errors_total":0,"redis_operation_p50_seconds":0.000456,"redis_operation_p95_seconds":0.000942,"redis_operation_p99_seconds":0.001604,"redis_operation_seconds_sum":0.27129,"redis_operations_total":4971,"redis_pool_capacity":4,"redis_pool_in_use":0,"redis_pool_timeouts_total":0,"redis_pool_wait_p50_seconds":0.0,"redis_pool_wait_p95_seconds":0.000352,"redis_pool_wait_p99_seconds":0.003423,"redis_pool_wait_seconds_sum":0.053836,"redis_reconnects_total":4,"rpm_burst":1,"rpm_limited_total":0,"tpm_limited_total":0}
+9: Real Redis pool exhaustion, renewal/release contention and old leases: PASS
+9: REAL COMMIT-before-checkpoint crash: exit at rename boundary, replay duplicate, one audit/usage row, segment reclaimed: PASS
+10: REAL Redis TIME minute boundary: 20 requests / 200ms pause, admitted=1 rejected=19 with RPM=100 burst=1: PASS
+1/2 Test #10: integration_final ................   Passed   43.67 sec
+2/2 Test  #9: integration_round2 ...............   Passed   44.43 sec
+
+The following tests passed:
+	integration_final
+	integration_round2
+
+100% tests passed, 0 tests failed out of 2
+
+Label Time Summary:
+final     =  43.67 sec*proc (1 test)
+mysql     =  88.09 sec*proc (2 tests)
+redis     =  88.09 sec*proc (2 tests)
+round2    =  44.43 sec*proc (1 test)
+wal       =  44.43 sec*proc (1 test)
+
+Total Test time (real) =  44.43 sec

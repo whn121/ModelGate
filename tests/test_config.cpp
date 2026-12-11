@@ -120,5 +120,24 @@ int main()
         j=modelgate::ConfigJson(config);j["models"][0]["max_completion_tokens"]=129;assert(!modelgate::ParseConfig(j,loaded,error));
         j=modelgate::ConfigJson(config);j["audit"]["wal"]["enabled"]=true;assert(!modelgate::ParseConfig(j,loaded,error));
     }
+    {
+        modelgate::ModelGateConfig config, parsed;
+        std::string error;
+        auto j = nlohmann::json::parse(kGood);
+        j["traffic"] = {{"receive_timeout_ms", 99}, {"rpm_burst", 1}};
+        assert(!modelgate::ParseConfig(j, parsed, error));
+        j["traffic"]["receive_timeout_ms"] = 300;
+        j["traffic"]["rpm_burst"] = 0;
+        assert(!modelgate::ParseConfig(j, parsed, error));
+        j["traffic"]["rpm_burst"] = 3;
+        assert(modelgate::ParseConfig(j, parsed, error));
+        assert(parsed.rpm_burst == 3 && parsed.receive_timeout_ms == 300);
+        auto roundtrip = modelgate::ConfigJson(parsed);
+        assert(modelgate::ParseConfig(roundtrip, config, error));
+        assert(config.rpm_burst == 3 && config.receive_timeout_ms == 300);
+        j["models"] = {{{"name", "m"}, {"padding", std::string(modelgate::MaxDynamicConfigBytes, 'x')}}};
+        assert(!modelgate::ParseConfig(j, parsed, error));
+        assert(error == "CONFIG_TOO_LARGE");
+    }
     return 0;
 }

@@ -1,0 +1,15 @@
+{
+  "mode": "release",
+  "stage": "ctest",
+  "command": [
+    "ctest",
+    "--test-dir",
+    "/tmp/modelgate-delivery-release2",
+    "-V",
+    "-j2"
+  ],
+  "utc": "2026-12-11T11:24:32.592367+00:00",
+  "elapsed_sec": 93.35557269699348,
+  "exit_code": 0,
+  "log": "docs/validation/final/release2-ctest.log"
+}

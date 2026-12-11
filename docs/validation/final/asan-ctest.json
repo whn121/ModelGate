@@ -1,0 +1,15 @@
+{
+  "mode": "asan",
+  "stage": "ctest",
+  "command": [
+    "ctest",
+    "--test-dir",
+    "/tmp/modelgate-delivery-asan",
+    "-V",
+    "-j2"
+  ],
+  "utc": "2026-12-11T11:14:09.353878+00:00",
+  "elapsed_sec": 91.49062436800159,
+  "exit_code": 8,
+  "log": "docs/validation/final/asan-ctest.log"
+}

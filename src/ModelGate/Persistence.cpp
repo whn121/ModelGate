@@ -221,6 +221,8 @@ nlohmann::json Persistence::Poll()
 }
 bool Persistence::Save(const json &root, long long expected, long long &version)
 {
+    if (root.dump().size() > MaxDynamicConfigBytes)
+        throw std::invalid_argument("CONFIG_TOO_LARGE");
     if (!config_.mysql.enabled)
     {
         version = expected + 1;

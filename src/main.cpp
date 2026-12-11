@@ -70,17 +70,41 @@ int main(int argc, char* argv[])
                 fd, std::make_unique<Channel>(fd), loop,
                 std::make_unique<HttpProtocol>(cfg.request_max_bytes));
             std::weak_ptr<Connection> weak=conn;
-            conn->setTaskInitializer([weak,&cfg](Task& task,const std::string& peer){
-                if(auto* request=std::any_cast<HttpRequest>(&task.message_)){
-                    request->peer_address=peer;task.enqueued=request->received_at;
-                    task.control=request->path.rfind("/admin/",0)==0 || request->path=="/metrics" || request->path=="/healthz";
-                }
-                task.deadline=task.enqueued+std::chrono::milliseconds(task.control?cfg.control_timeout_ms:cfg.queue_timeout_ms);
-                task.onExpire_=[weak]{if(auto c=weak.lock()){
-                    HttpResponse response;response.status=503;response.body="{\"error\":{\"code\":\"QUEUE_TIMEOUT\",\"message\":\"QUEUE_TIMEOUT\",\"type\":\"modelgate_error\"}}";
-                    c->sendRaw(response.serialize());c->finishResponse();
-                }};
-            });
+            conn->setTaskInitializer(
+                [weak, &cfg](Task &task, const std::string &peer)
+                {
+                    if (auto *request = std::any_cast<HttpRequest>(&task.message_))
+                    {
+                        request->peer_address = peer;
+                        task.enqueued = request->received_at;
+                        task.control = request->path.rfind("/admin/", 0) == 0 ||
+                                       request->path == "/metrics" || request->path == "/healthz";
+                    }
+                    task.deadline =
+                        task.enqueued + std::chrono::milliseconds(task.control ? cfg.control_timeout_ms
+                                                                               : cfg.queue_timeout_ms);
+                    if (auto c = weak.lock())
+                    {
+                        const auto execution =
+                            task.enqueued + std::chrono::milliseconds(cfg.request_timeout_ms);
+                        task.deadline = std::min(task.deadline, execution);
+                        // One bounded grace interval permits a small timeout response to flush.
+                        c->setResponseDeadline(execution + std::chrono::milliseconds(100));
+                    }
+                    task.onExpire_ = [weak]
+                    {
+                        if (auto c = weak.lock())
+                        {
+                            HttpResponse response;
+                            response.status = 503;
+                            response.body = "{\"error\":{\"code\":\"QUEUE_TIMEOUT\",\"message\":\"QUEUE_"
+                                            "TIMEOUT\",\"type\":\"modelgate_error\"}}";
+                            c->sendRaw(response.serialize());
+                            c->finishResponse();
+                        }
+                    };
+                });
+            conn->configureReceive(cfg.receive_timeout_ms);
             conn->configureOutput(cfg.send_high_bytes,cfg.slow_client_timeout_ms);
             return conn;
         });

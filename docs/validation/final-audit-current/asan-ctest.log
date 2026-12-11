@@ -1,0 +1,316 @@
+Start testing: Dec 11 17:25 CST
+----------------------------------------------------------
+1/15 Testing: http_parser
+1/15 Test: http_parser
+Command: "/tmp/modelgate-final-audit-asan/test_http_parser"
+Directory: /tmp/modelgate-final-audit-asan
+"http_parser" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"http_parser" end time: Dec 11 17:25 CST
+"http_parser" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/15 Testing: router
+2/15 Test: router
+Command: "/tmp/modelgate-final-audit-asan/test_router"
+Directory: /tmp/modelgate-final-audit-asan
+"router" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"router" end time: Dec 11 17:25 CST
+"router" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/15 Testing: config
+3/15 Test: config
+Command: "/tmp/modelgate-final-audit-asan/test_config"
+Directory: /tmp/modelgate-final-audit-asan
+"config" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.05 sec
+----------------------------------------------------------
+Test Passed.
+"config" end time: Dec 11 17:25 CST
+"config" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/15 Testing: persistence_queue
+5/15 Test: persistence_queue
+Command: "/tmp/modelgate-final-audit-asan/test_persistence"
+Directory: /tmp/modelgate-final-audit-asan
+"persistence_queue" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.20 sec
+----------------------------------------------------------
+Test Passed.
+"persistence_queue" end time: Dec 11 17:25 CST
+"persistence_queue" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/15 Testing: wal_format
+6/15 Test: wal_format
+Command: "/tmp/modelgate-final-audit-asan/test_wal"
+Directory: /tmp/modelgate-final-audit-asan
+"wal_format" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.61 sec
+----------------------------------------------------------
+Test Passed.
+"wal_format" end time: Dec 11 17:25 CST
+"wal_format" time elapsed: 00:00:00
+----------------------------------------------------------
+
+7/15 Testing: deadlines
+7/15 Test: deadlines
+Command: "/tmp/modelgate-final-audit-asan/test_deadlines"
+Directory: /tmp/modelgate-final-audit-asan
+"deadlines" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"deadlines" end time: Dec 11 17:25 CST
+"deadlines" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/15 Testing: traffic
+4/15 Test: traffic
+Command: "/tmp/modelgate-final-audit-asan/test_traffic"
+Directory: /tmp/modelgate-final-audit-asan
+"traffic" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   1.35 sec
+----------------------------------------------------------
+Test Passed.
+"traffic" end time: Dec 11 17:25 CST
+"traffic" time elapsed: 00:00:01
+----------------------------------------------------------
+
+9/15 Testing: integration_stream
+9/15 Test: integration_stream
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-asan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_stream.py"
+Directory: /tmp/modelgate-final-audit-asan
+"integration_stream" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+normal_stream: PASS first_chunk=0.006s
+client_disconnect: PASS gateway healthy
+non_2xx_stream: PASS 500
+midstream_failure: PASS partial+error, no fake DONE
+long_stream: PASS first_chunk=0.008s chunks=20
+<end of output>
+Test time =   1.52 sec
+----------------------------------------------------------
+Test Passed.
+"integration_stream" end time: Dec 11 17:25 CST
+"integration_stream" time elapsed: 00:00:01
+----------------------------------------------------------
+
+10/15 Testing: integration_quota
+10/15 Test: integration_quota
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-asan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_quota.py"
+Directory: /tmp/modelgate-final-audit-asan
+"integration_quota" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+tpm_limit: PASS 429 + metric
+concurrency_limit: PASS 429
+concurrency_release: PASS next request 200
+<end of output>
+Test time =   1.83 sec
+----------------------------------------------------------
+Test Passed.
+"integration_quota" end time: Dec 11 17:25 CST
+"integration_quota" time elapsed: 00:00:01
+----------------------------------------------------------
+
+11/15 Testing: integration_failover
+11/15 Test: integration_failover
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-asan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_failover.py"
+Directory: /tmp/modelgate-final-audit-asan
+"integration_failover" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+http_500_failover: PASS -> good-1
+http_500_stream_failover: PASS
+http_502_failover: PASS -> good-502
+http_503_failover: PASS -> good-503
+http_504_failover: PASS -> good-504
+all_429_preserved: PASS -> 429
+<end of output>
+Test time =   1.57 sec
+----------------------------------------------------------
+Test Passed.
+"integration_failover" end time: Dec 11 17:25 CST
+"integration_failover" time elapsed: 00:00:01
+----------------------------------------------------------
+
+12/15 Testing: integration_bind
+12/15 Test: integration_bind
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-asan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_bind.py"
+Directory: /tmp/modelgate-final-audit-asan
+"integration_bind" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+bind_localhost: PASS loopback health
+bind_invalid: PASS fail-closed, exit 1
+<end of output>
+Test time =   0.28 sec
+----------------------------------------------------------
+Test Passed.
+"integration_bind" end time: Dec 11 17:25 CST
+"integration_bind" time elapsed: 00:00:00
+----------------------------------------------------------
+
+13/15 Testing: integration_cli
+13/15 Test: integration_cli
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-asan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_cli.py"
+Directory: /tmp/modelgate-final-audit-asan
+"integration_cli" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+cli_validation: PASS
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"integration_cli" end time: Dec 11 17:25 CST
+"integration_cli" time elapsed: 00:00:00
+----------------------------------------------------------
+
+14/15 Testing: integration_faults
+14/15 Test: integration_faults
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-asan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_faults.py"
+Directory: /tmp/modelgate-final-audit-asan
+"integration_faults" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 49562)
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/socketserver.py", line 692, in process_request_thread
+    self.finish_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/usr/lib/python3.12/socketserver.py", line 761, in __init__
+    self.handle()
+  File "/usr/lib/python3.12/http/server.py", line 438, in handle
+    self.handle_one_request()
+  File "/usr/lib/python3.12/http/server.py", line 404, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socket.py", line 707, in readinto
+    return self._sock.recv_into(b)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+ConnectionResetError: [Errno 104] Connection reset by peer
+----------------------------------------
+response cap, timeout, 429 Retry-After, 500 sanitization; no unsafe POST retry: PASS
+actual Connection: close, pipelining isolation, malformed/duplicate header rejection: PASS
+silent-upstream client FIN cancellation latency_sec=1.027 PASS
+ASan allocator/quarantine RSS is not comparable to normal-build memory measurements
+slow-client 64MB flood: RSS_delta_KiB=43856 pending_peak_bytes=17806 configured_cap=32768 PASS
+SSE worker isolation, bounded queue, fast rejection + queue deadline: PASS
+MEASURED {"concurrency": 4, "duration_sec": 0.2047, "inference": "local Python mock, not real model", "p50_ms": 3.8287549978122115, "p95_ms": 5.82149499678053, "p99_ms": 8.319593995111063, "qps": 977.24, "requests": 200, "send_pending_peak_bytes": 17806, "slow_client_peak_rss_delta_KiB": 43856}
+shutdown cancellation latency_sec=1.066 PASS
+<end of output>
+Test time =   7.40 sec
+----------------------------------------------------------
+Test Passed.
+"integration_faults" end time: Dec 11 17:25 CST
+"integration_faults" time elapsed: 00:00:07
+----------------------------------------------------------
+
+8/15 Testing: integration_round2
+8/15 Test: integration_round2
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-asan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_round2.py"
+Directory: /tmp/modelgate-final-audit-asan
+"integration_round2" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+Socket-source failure quarantine, forged XFF ignored, valid keys usable on attacked source: PASS
+Saturated data workers: queued tasks expire/close promptly, no upstream calls; control pool stays live: PASS
+MySQL control-plane lock does not occupy data workers: PASS
+All control workers blocked in MySQL: queued control task expires, data request still succeeds: PASS
+CONFIG_PROPAGATION_MS {"count": 8, "values": [153.59582199016586, 108.88608598907012, 105.09617200295907, 119.14385700947605, 104.1534789983416, 115.6208640022669, 99.718972996925, 95.06403900741134], "max": 153.59582199016586}
+B-only MySQL account outage: stale old snapshot survives; A publishes; B unlock reconnects/converges: PASS
+REAL WAL: confirmed fdatasync -> MySQL down -> SIGKILL -> scan/replay -> one audit and usage row -> restart idempotency: PASS
+MySQL recovery: stale flag clears and second instance converges to later config: PASS
+POOL_EXHAUSTION {"redis_errors_total":0,"redis_operation_p50_seconds":0.000186,"redis_operation_p95_seconds":0.000186,"redis_operation_p99_seconds":0.000186,"redis_operation_seconds_sum":0.224228,"redis_operations_total":2,"redis_pool_capacity":1,"redis_pool_in_use":0,"redis_pool_timeouts_total":1,"redis_pool_wait_p50_seconds":1.8e-05,"redis_pool_wait_p95_seconds":1.8e-05,"redis_pool_wait_p99_seconds":1.8e-05,"redis_pool_wait_seconds_sum":0.020098,"redis_reconnects_total":1}
+LEASE_RENEWAL {"active_leases":128,"concurrency_limited_total":0,"distributed":true,"lease_renew_failed_total":0,"lease_renew_skipped_total":0,"redis_errors_total":0,"redis_operation_p50_seconds":0.000779,"redis_operation_p95_seconds":0.002811,"redis_operation_p99_seconds":0.005542,"redis_operation_seconds_sum":0.374314,"redis_operations_total":4352,"redis_pool_capacity":4,"redis_pool_in_use":0,"redis_pool_timeouts_total":0,"redis_pool_wait_p50_seconds":3e-06,"redis_pool_wait_p95_seconds":7e-06,"redis_pool_wait_p99_seconds":8e-06,"redis_pool_wait_seconds_sum":0.001382,"redis_reconnects_total":1,"rpm_limited_total":0,"tpm_limited_total":0}
+RENEW_RELEASE_RACE {"active_leases":0,"concurrency_limited_total":0,"distributed":true,"lease_renew_failed_total":0,"lease_renew_skipped_total":7,"redis_errors_total":0,"redis_operation_p50_seconds":0.000647,"redis_operation_p95_seconds":0.002856,"redis_operation_p99_seconds":0.00646,"redis_operation_seconds_sum":0.496242,"redis_operations_total":4572,"redis_pool_capacity":4,"redis_pool_in_use":0,"redis_pool_timeouts_total":0,"redis_pool_wait_p50_seconds":4e-06,"redis_pool_wait_p95_seconds":0.000849,"redis_pool_wait_p99_seconds":0.00395,"redis_pool_wait_seconds_sum":0.095919,"redis_reconnects_total":4,"rpm_limited_total":0,"tpm_limited_total":0}
+Real Redis pool exhaustion, renewal/release contention and old leases: PASS
+REAL COMMIT-before-checkpoint crash: exit at rename boundary, replay duplicate, one audit/usage row, segment reclaimed: PASS
+<end of output>
+Test time =  42.07 sec
+----------------------------------------------------------
+Test Passed.
+"integration_round2" end time: Dec 11 17:26 CST
+"integration_round2" time elapsed: 00:00:42
+----------------------------------------------------------
+
+15/15 Testing: integration_governance
+15/15 Test: integration_governance
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-asan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_governance.py"
+Directory: /tmp/modelgate-final-audit-asan
+"integration_governance" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+REAL Redis two-process shared RPM; invalid JSON/auth does not charge: PASS
+REAL Redis Agent + Model RPM and Agent override RPM: PASS
+REAL Redis two-process shared TPM + atomic rollback + usage settlement: PASS
+REAL Redis shared concurrency + disconnect release: PASS
+REAL Redis killed gateway lease TTL reclaim: PASS
+REAL Redis simultaneous two-process contention: 2 admitted / 10 limited PASS
+Immutable snapshot: existing SSE completes after model disable; new request rejected: PASS
+Agent auth/rotation/expiry/permission; management versioning + rollback + DB propagation: PASS
+REAL MySQL audit/usage/idempotency/pagination/cancel state: PASS
+REAL Redis outage fail-closed + reconnection: PASS
+REAL MySQL outage isolation + reconnect + writes recover: PASS
+REAL MySQL restart persistence and shutdown drain: PASS
+MEASURED_PERSISTENCE {"plain": {"requests": 200, "concurrency": 4, "duration_sec": 0.16055387699452695, "qps": 1245.6877637829805, "p50_ms": 2.9601790010929108, "p95_ms": 4.610343006788753, "p99_ms": 9.682908988907002}, "redis_mysql_enabled": {"requests": 200, "concurrency": 4, "duration_sec": 0.2573463559965603, "qps": 777.1627432823382, "p50_ms": 4.765883000800386, "p95_ms": 7.740401997580193, "p99_ms": 12.68027200421784}}
+MEASURED_SSE {"requests": 16, "concurrency": 8, "chunks_per_request": 20, "chunk_interval_ms": 80, "duration_sec": 3.2244938279909547}
+REAL Redis direct atomic lease invariants: PASS
+REAL MySQL duplicate delivery, transactional failure + retry exhaustion + recovery; bounded queue/drop + drain: PASS
+<end of output>
+Test time =  38.52 sec
+----------------------------------------------------------
+Test Passed.
+"integration_governance" end time: Dec 11 17:26 CST
+"integration_governance" time elapsed: 00:00:38
+----------------------------------------------------------
+
+End testing: Dec 11 17:26 CST
+
+faults =   7.40 sec*proc
+
+load =   7.40 sec*proc
+
+multi_process =  38.52 sec*proc
+
+mysql =  80.60 sec*proc
+
+redis =  80.60 sec*proc
+
+round2 =  42.07 sec*proc
+
+wal =  42.07 sec*proc
+

@@ -28,9 +28,9 @@ ModelGate
 - 多模型、多上游轮询；健康检查、摘除、恢复和断路状态。
 - 非流式完整响应；SSE 逐块转发，客户端断开时取消上游。
 - 启动配置和动态配置快照；配置版本、乐观锁和回滚。
-- Redis 共享配额（RPM/TPM/并发租约）、连接池和续租。
+- Redis Lua 三维令牌桶（RPM/TPM）与并发租约、非阻塞连接池和续租。
 - MySQL 身份、配置、审计和 usage 持久化；可选本地审计 WAL。
-- Prometheus 文本指标、请求 ID、线程池和队列统计。
+- 绝对接收/请求截止、SSE 有界背压、Prometheus 指标、请求 ID 终态日志和审计关联。
 
 ## 构建
 
@@ -97,11 +97,26 @@ ctest --test-dir build --output-on-failure
 
 默认包含 HTTP parser、路由、配置、配额、WAL、deadline、MySQL 持久化和 Redis/治理集成测试。测试列表和手动测试命令见 [docs/TESTING.md](docs/TESTING.md)。
 
-## 真实模型
+## 真实模型面试演示
+
+```bash
+export MODELGATE_LLAMA_SERVER="/your/llama.cpp/build/bin/llama-server"
+export MODELGATE_GGUF="/your/models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+export MODELGATE_BIN="$PWD/build/modelgate"
+python3 -B scripts/demo_real_model.py --with-databases --output /tmp/modelgate-demo.json
+```
+
+脚本展示真实回答、逐字 SSE、动态模型/Agent/Key、双上游轮询、RPM/TPM/并发限制、OPEN 熔断/切换/重启恢复、MySQL 审计和 Key 禁用。密钥不打印；全部子进程和临时数据库退出后清理。细节见 [DEMO.md](docs/DEMO.md)。ModelGate 本身不下载权重或启动推理服务。
+
+## 真实模型验证
 
 本机 llama.cpp + Qwen2.5-0.5B 做过非流式、SSE、双上游故障切换和客户端断开验收。记录见 [docs/REAL_MODEL_ACCEPTANCE.md](docs/REAL_MODEL_ACCEPTANCE.md)。
 
 这是 0.5B CPU 模型的本机结果，不是生产 QPS 或 TTFT。
+
+## 最终验收
+
+Release、ASan/UBSan 均 17/17；TSan 在子进程 `setarch -R` 兼容条件下 17/17，默认映射错误记录保留。真实双 llama.cpp + Redis/MySQL/WAL 完整业务演示通过。完整命令、耗时、失败和能力边界见 [最终验证报告](docs/FINAL_VALIDATION.md)。
 
 ## 文档
 
@@ -109,13 +124,23 @@ ctest --test-dir build --output-on-failure
 - [HTTP API](docs/API.md)
 - [部署和依赖](docs/DEPLOYMENT.md)
 - [测试](docs/TESTING.md)
-- [真实模型验收](docs/REAL_MODEL_ACCEPTANCE.md)
+- [最终审计与设计边界](docs/FINAL_AUDIT.md)
+- [最终修改清单](docs/FINAL_CHANGES.md)
+- [最终实际验收与失败记录](docs/FINAL_VALIDATION.md)
+- [同机修复前后性能矩阵](docs/PERFORMANCE.md)
+- [一页项目展示](docs/PROJECT_SHOWCASE.md)
+- [源码面试深挖题库](docs/INTERVIEW_DEEP_DIVE.md)
+- [历史真实模型验收](docs/REAL_MODEL_ACCEPTANCE.md)
 
 ## 边界
 
 - 只支持 HTTP/1.0、HTTP/1.1 和 `Content-Length` 上传；每连接一个请求，响应 `Connection: close`。
 - 不提供内置 TLS，部署时由 Nginx/负载均衡器终止 TLS。
-- TPM 是准入预留，不是 tokenizer 计算出的硬上限；没有上游 usage 时不做假账。
+- RPM/TPM 采用连续令牌桶；RPM 默认突发容量 1，可用 `traffic.rpm_burst` 调整，0 限额表示关闭。桶是平均速率+显式突发，不是严格滑动 60 秒上限。
+- TPM 是准入预留，不是 tokenizer 计算出的硬上限；实际 usage 可形成欠账，没有 usage 不退款。
+- `receive_timeout_ms` 默认 10000；`request_timeout_ms` 从首字节计算，发送仅额外 100ms 错误宽限。同步 MySQL/fsync 与远端取消不是硬实时中断。
+- 配置 JSON 是权威，实体表为同事务投影；配置总量最多 2MiB。撤权跨实例依赖 Poll，失联节点继续旧快照。
+- 老固定窗口版本与当前桶版本应停机统一升级；不支持混跑共享配额。
 - Redis/MySQL 客户端没有内置 TLS、Sentinel/Cluster 自动发现。
 - 审计 WAL 默认关闭；开启后 API 不等待 fsync，进程崩溃仍可能丢失未刷盘队列。
 - 真实模型验收只覆盖本机 0.5B 模型，生产容量、多机网络和计费边界未验证。

@@ -1,10 +1,97 @@
 #include "RedisPool.h"
 #include "RequestContext.h"
 #include <algorithm>
+#include <cerrno>
+#include <netdb.h>
+#include <poll.h>
+#include <sys/socket.h>
 namespace modelgate
 {
 using Clock = std::chrono::steady_clock;
-RedisPool::RedisPool(ModelGateConfig::Redis c) : config_(std::move(c)), slots_(config_.pool_size) {}
+namespace
+{
+bool Ready(redisContext *context, short events, RedisPool::Deadline deadline)
+{
+    for (;;)
+    {
+        const auto left =
+            std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
+        if (left <= 0)
+            return false;
+        pollfd fd{context->fd, events, 0};
+        const auto rc = ::poll(&fd, 1, static_cast<int>(std::min<long long>((left + 999) / 1000, 2000)));
+        if (rc < 0 && errno == EINTR)
+            continue;
+        return rc > 0 && !(fd.revents & (POLLERR | POLLNVAL)) && (fd.revents & (events | POLLHUP));
+    }
+}
+bool Flush(redisContext *context, RedisPool::Deadline deadline)
+{
+    int done = 0;
+    while (!done)
+        if (!Ready(context, POLLOUT, deadline) || redisBufferWrite(context, &done) != REDIS_OK)
+            return false;
+    return true;
+}
+redisReply *Read(redisContext *context, RedisPool::Deadline deadline)
+{
+    void *reply = nullptr;
+    for (;;)
+    {
+        if (Clock::now() >= deadline || redisGetReplyFromReader(context, &reply) != REDIS_OK)
+            return nullptr;
+        if (reply)
+            return static_cast<redisReply *>(reply);
+        if (!Ready(context, POLLIN, deadline) || redisBufferRead(context) != REDIS_OK)
+            return nullptr;
+    }
+}
+bool Append(redisContext *context, const std::vector<std::string> &command)
+{
+    std::vector<const char *> argv;
+    std::vector<size_t> sizes;
+    for (const auto &item : command)
+    {
+        argv.push_back(item.data());
+        sizes.push_back(item.size());
+    }
+    return !command.empty() &&
+           redisAppendCommandArgv(context, argv.size(), argv.data(), sizes.data()) == REDIS_OK;
+}
+bool Initialize(redisContext *context, const std::vector<std::string> &command, RedisPool::Deadline deadline)
+{
+    if (!Append(context, command) || !Flush(context, deadline))
+        return false;
+    auto *reply = Read(context, deadline);
+    const bool ok =
+        reply && reply->type == REDIS_REPLY_STATUS && reply->str && std::string(reply->str) == "OK";
+    if (reply)
+        freeReplyObject(reply);
+    return ok;
+}
+} // namespace
+RedisPool::RedisPool(ModelGateConfig::Redis c) : config_(std::move(c)), slots_(config_.pool_size)
+{
+    if (!config_.enabled)
+        return;
+    // Resolve once at startup, outside every request deadline. Recreate the service to refresh DNS.
+    addrinfo hints{};
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo *addresses = nullptr;
+    std::string numeric;
+    if (::getaddrinfo(config_.host.c_str(), nullptr, &hints, &addresses) == 0)
+    {
+        char host[NI_MAXHOST];
+        for (auto *p = addresses; p; p = p->ai_next)
+            if (::getnameinfo(p->ai_addr, p->ai_addrlen, host, sizeof host, nullptr, 0, NI_NUMERICHOST) == 0)
+            {
+                numeric = host;
+                break;
+            }
+        ::freeaddrinfo(addresses);
+    }
+    config_.host = numeric;
+}
 RedisPool::~RedisPool()
 {
     for (auto &s : slots_)
@@ -19,20 +106,21 @@ void RedisPool::Sample(double us, bool wait)
     if (v.size() > 4096)
         v.pop_front();
 }
-std::size_t RedisPool::Borrow(std::string &error)
+std::size_t RedisPool::Borrow(std::string &error, Deadline deadline)
 {
     auto start = Clock::now();
     std::unique_lock<std::mutex> lock(mutex_);
     auto ready = [&]
     { return std::any_of(slots_.begin(), slots_.end(), [](const Slot &s) { return !s.busy; }); };
-    bool ok = available_.wait_until(lock, start + std::chrono::milliseconds(config_.pool_wait_ms), ready);
+    bool ok = available_.wait_until(
+        lock, std::min(deadline, start + std::chrono::milliseconds(config_.pool_wait_ms)), ready);
     auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
     wait_us_ += us;
     Sample(us, true);
-    if (!ok)
+    if (!ok || Clock::now() >= deadline)
     {
         ++timeouts_;
-        error = "REDIS_POOL_EXHAUSTED";
+        error = Clock::now() >= deadline ? "REDIS_DEADLINE" : "REDIS_POOL_EXHAUSTED";
         return slots_.size();
     }
     for (std::size_t i = 0; i < slots_.size(); ++i)
@@ -51,44 +139,38 @@ void RedisPool::Return(std::size_t i)
     }
     available_.notify_one();
 }
-bool RedisPool::Connect(Slot &slot)
+bool RedisPool::Connect(Slot &slot, Deadline deadline)
 {
+    if (Clock::now() >= deadline || config_.host.empty())
+        return false;
     if (slot.context && !slot.context->err)
         return true;
     if (slot.context)
         redisFree(slot.context);
-    timeval timeout{config_.timeout_ms / 1000, (config_.timeout_ms % 1000) * 1000};
-    slot.context = redisConnectWithTimeout(config_.host.c_str(), config_.port, timeout);
+    // Cached numeric address: request I/O never performs synchronous DNS.
+    slot.context = redisConnectNonBlock(config_.host.c_str(), config_.port);
     ++reconnects_;
-    if (!slot.context || slot.context->err)
+    if (!slot.context || slot.context->err || !Ready(slot.context, POLLOUT, deadline))
         return false;
-    redisSetTimeout(slot.context, timeout);
+    int error = 0;
+    socklen_t size = sizeof error;
+    if (::getsockopt(slot.context->fd, SOL_SOCKET, SO_ERROR, &error, &size) || error)
+        return false;
     if (!config_.password_env.empty())
     {
-        const auto password = Env(config_.password_env);
-        if (password.empty())
-            return false;
-        auto *r = static_cast<redisReply *>(
-            redisCommand(slot.context, "AUTH %b", password.data(), password.size()));
-        bool ok = r && r->type != REDIS_REPLY_ERROR;
-        if (r)
-            freeReplyObject(r);
-        if (!ok)
+        auto password = Env(config_.password_env);
+        if (password.empty() || !Initialize(slot.context, {"AUTH", password}, deadline))
             return false;
     }
-    auto *r = static_cast<redisReply *>(redisCommand(slot.context, "SELECT %d", config_.db));
-    bool ok = r && r->type != REDIS_REPLY_ERROR;
-    if (r)
-        freeReplyObject(r);
-    return ok;
+    return Initialize(slot.context, {"SELECT", std::to_string(config_.db)}, deadline);
 }
 std::vector<redisReply *> RedisPool::Pipeline(const std::vector<std::vector<std::string>> &commands,
-                                              std::string &error)
+                                              std::string &error, Deadline deadline)
 {
     error.clear();
     if (commands.empty())
         return {};
-    auto index = Borrow(error);
+    auto index = Borrow(error, deadline);
     if (index == slots_.size())
         return {};
     struct Guard
@@ -106,32 +188,28 @@ std::vector<redisReply *> RedisPool::Pipeline(const std::vector<std::vector<std:
     bool ok = false;
     try
     {
-        ok = Connect(slot);
+        const auto operation_deadline =
+            std::min(deadline, start + std::chrono::milliseconds(config_.timeout_ms));
+        ok = Connect(slot, operation_deadline);
         for (const auto &command : commands)
         {
             if (!ok)
                 break;
-            std::vector<const char *> a;
-            std::vector<size_t> n;
-            for (const auto &s : command)
-            {
-                a.push_back(s.data());
-                n.push_back(s.size());
-            }
-            ok = redisAppendCommandArgv(slot.context, a.size(), a.data(), n.data()) == REDIS_OK;
+            ok = Clock::now() < operation_deadline && Append(slot.context, command);
         }
+        if (ok)
+            ok = Flush(slot.context, operation_deadline);
         if (ok)
             for (std::size_t i = 0; i < commands.size(); ++i)
             {
-                void *raw = nullptr;
-                if (redisGetReply(slot.context, &raw) != REDIS_OK || !raw)
+                auto *reply = Read(slot.context, operation_deadline);
+                if (!reply)
                 {
                     ok = false;
                     break;
                 }
-                auto *r = static_cast<redisReply *>(raw);
-                replies.push_back(r);
-                if (r->type == REDIS_REPLY_ERROR)
+                replies.push_back(reply);
+                if (reply->type == REDIS_REPLY_ERROR)
                     ok = false;
             }
     }
@@ -149,7 +227,7 @@ std::vector<redisReply *> RedisPool::Pipeline(const std::vector<std::vector<std:
             freeReplyObject(r);
         replies.clear();
         ++errors_;
-        error = "REDIS_UNAVAILABLE";
+        error = Clock::now() >= deadline ? "REDIS_DEADLINE" : "REDIS_UNAVAILABLE";
         if (slot.context)
         {
             redisFree(slot.context);
@@ -158,9 +236,9 @@ std::vector<redisReply *> RedisPool::Pipeline(const std::vector<std::vector<std:
     }
     return replies;
 }
-redisReply *RedisPool::Command(const std::vector<std::string> &args, std::string &error)
+redisReply *RedisPool::Command(const std::vector<std::string> &args, std::string &error, Deadline deadline)
 {
-    auto r = Pipeline({args}, error);
+    auto r = Pipeline({args}, error, deadline);
     return r.empty() ? nullptr : r.front();
 }
 nlohmann::json RedisPool::Stats() const

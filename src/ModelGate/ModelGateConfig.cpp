@@ -106,6 +106,9 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
         error = e;
         return false;
     };
+    if (c.receive_timeout_ms < 100 || c.receive_timeout_ms > 3600000 || c.rpm_burst < 1 ||
+        c.rpm_burst > 1000000)
+        return bad("INVALID_TRAFFIC_TIMING");
     if (c.control_threads < 1 || c.control_threads > 16 || c.control_queue < 1 || c.control_queue > 4096 ||
         c.control_timeout_ms < 10 || c.control_timeout_ms > 60000 || c.config_poll_ms < 50 ||
         c.config_poll_ms > 60000 || c.config_stale_ms < c.config_poll_ms || c.config_stale_ms > 3600000)
@@ -252,6 +255,12 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
     {
         return bad("INVALID_METADATA");
     }
+    auto dynamic_bytes =
+        json{{"agents", c.agents}, {"models", c.models}, {"upstreams", ConfigJson(c)["upstreams"]}}
+            .dump()
+            .size();
+    if (dynamic_bytes > MaxDynamicConfigBytes - 4096)
+        return bad("CONFIG_TOO_LARGE");
     return true;
 }
 bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
@@ -271,6 +280,8 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
                                                       "tpm_limit",
                                                       "max_concurrency",
                                                       "request_timeout_ms",
+                                                      "receive_timeout_ms",
+                                                      "rpm_burst",
                                                       "slow_client_timeout_ms",
                                                       "request_max_bytes",
                                                       "response_max_bytes",
@@ -343,6 +354,8 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.tpm_limit = l.value("tpm_limit", 0);
         c.max_concurrency = l.value("max_concurrency", 0);
         const auto t = r.value("traffic", json::object());
+        c.receive_timeout_ms = t.value("receive_timeout_ms", c.receive_timeout_ms);
+        c.rpm_burst = t.value("rpm_burst", c.rpm_burst);
         c.request_timeout_ms = t.value("request_timeout_ms", c.request_timeout_ms);
         c.slow_client_timeout_ms = t.value("slow_client_timeout_ms", c.slow_client_timeout_ms);
         c.request_max_bytes = t.value("request_max_bytes", c.request_max_bytes);
@@ -460,6 +473,8 @@ json ConfigJson(const ModelGateConfig &c)
               {"max_concurrency", c.max_concurrency}}},
             {"traffic",
              {{"request_timeout_ms", c.request_timeout_ms},
+              {"receive_timeout_ms", c.receive_timeout_ms},
+              {"rpm_burst", c.rpm_burst},
               {"slow_client_timeout_ms", c.slow_client_timeout_ms},
               {"request_max_bytes", c.request_max_bytes},
               {"response_max_bytes", c.response_max_bytes},

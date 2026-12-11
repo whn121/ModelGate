@@ -1,0 +1,17 @@
+[  4%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/ModelGateService.cpp.o
+[  4%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/TrafficController.cpp.o
+/home/whn/ModelGate/src/ModelGate/ModelGateService.cpp:899:105: error: macro "LOG_INFO" passed 18 arguments, but takes just 1
+  899 |                   {"status", status}, {"state", name}, {"error", error}, {"latency_ms", latency}}.dump());
+      |                                                                                                         ^
+In file included from /home/whn/ModelGate/src/ModelGate/ModelGateService.cpp:3:
+/home/whn/ModelGate/include/Logger/AsyncLogger.h:50: note: macro "LOG_INFO" defined here
+   50 | #define LOG_INFO(msg)  AsyncLogger::instance().log(AsyncLogger::INFO, msg)
+      | 
+/home/whn/ModelGate/src/ModelGate/ModelGateService.cpp: In member function ‘void modelgate::ModelGateService::Finalize(const std::shared_ptr<modelgate::RequestContext>&, const std::shared_ptr<modelgate::Lease>&, int, const std::string&)’:
+/home/whn/ModelGate/src/ModelGate/ModelGateService.cpp:897:5: error: ‘LOG_INFO’ was not declared in this scope
+  897 |     LOG_INFO(json{{"event", "request_finalized"}, {"request_id", c->request_id},
+      |     ^~~~~~~~
+gmake[2]: *** [CMakeFiles/modelgate_core.dir/build.make:314: CMakeFiles/modelgate_core.dir/src/ModelGate/ModelGateService.cpp.o] Error 1
+gmake[2]: *** Waiting for unfinished jobs....
+gmake[1]: *** [CMakeFiles/Makefile2:103: CMakeFiles/modelgate_core.dir/all] Error 2
+gmake: *** [Makefile:101: all] Error 2

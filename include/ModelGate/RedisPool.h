@@ -11,10 +11,12 @@ namespace modelgate
 class RedisPool
 {
   public:
+    using Deadline = std::chrono::steady_clock::time_point;
     explicit RedisPool(ModelGateConfig::Redis);
     ~RedisPool();
-    redisReply *Command(const std::vector<std::string> &, std::string &error);
-    std::vector<redisReply *> Pipeline(const std::vector<std::vector<std::string>> &, std::string &error);
+    redisReply *Command(const std::vector<std::string> &, std::string &error, Deadline = Deadline::max());
+    std::vector<redisReply *> Pipeline(const std::vector<std::vector<std::string>> &, std::string &error,
+                                       Deadline = Deadline::max());
     nlohmann::json Stats() const;
 
   private:
@@ -23,9 +25,9 @@ class RedisPool
         redisContext *context = nullptr;
         bool busy = false;
     };
-    std::size_t Borrow(std::string &);
+    std::size_t Borrow(std::string &, Deadline);
     void Return(std::size_t);
-    bool Connect(Slot &);
+    bool Connect(Slot &, Deadline);
     void Sample(double, bool wait);
     ModelGateConfig::Redis config_;
     std::vector<Slot> slots_;

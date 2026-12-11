@@ -124,5 +124,12 @@ int main()
         HttpProtocol p;assert(p.parse(b)==ParseResult::ERROR);
         auto error=std::any_cast<HttpResponse>(p.getErrorResponse().value());assert(error.status==413);
     }
+    for (const std::string &value : {std::string("\vbad"), std::string("bad\f"), std::string(1, '\0')})
+    {
+        Buffer b;
+        append(b, "GET / HTTP/1.1\r\nHost: x\r\nX-Test: " + value + "\r\n\r\n");
+        HttpProtocol p;
+        assert(p.parse(b) == ParseResult::ERROR);
+    }
     return 0;
 }

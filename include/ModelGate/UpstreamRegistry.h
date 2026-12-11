@@ -17,7 +17,7 @@ class UpstreamRegistry
     std::size_t Size() const;
     std::size_t HealthyCount() const;
     void MarkHealthy(const std::string &, bool);
-    void Report(const std::string &, bool failure, std::uint64_t epoch = 0);
+    void Report(const std::string &, bool failure, std::uint64_t epoch = 0, bool neutral = false);
     nlohmann::json Status() const;
 
   private:

@@ -1,0 +1,14 @@
+{
+  "mode": "release",
+  "stage": "build",
+  "command": [
+    "cmake",
+    "--build",
+    "/tmp/modelgate-delivery-release2",
+    "-j2"
+  ],
+  "utc": "2026-12-11T11:20:46.271851+00:00",
+  "elapsed_sec": 40.12570323199907,
+  "exit_code": 0,
+  "log": "docs/validation/final/release2-build.log"
+}

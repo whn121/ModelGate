@@ -64,6 +64,7 @@ class ModelGateService
     std::atomic<long long> requests_{0}, success_{0}, failed_{0}, limited_{0}, cancelled_{0}, streams_{0},
         stream_active_{0}, upstream_requests_{0}, upstream_errors_{0}, active_{0}, audit_total_{0};
     std::atomic<long long> upstream_latency_us_{0};
+    std::atomic<long long> usage_requests_{0}, prompt_tokens_{0}, completion_tokens_{0}, total_tokens_{0};
     std::shared_ptr<Snapshot> SnapshotNow() const;
     void Publish(const ModelGateConfig &, long long);
     void HealthLoop();

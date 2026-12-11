@@ -5,6 +5,7 @@
 #include <vector>
 namespace modelgate
 {
+inline constexpr std::size_t MaxDynamicConfigBytes = 2 * 1024 * 1024;
 struct Limits
 {
     int rpm = 0, tpm = 0, concurrency = 0;
@@ -26,6 +27,7 @@ struct ModelGateConfig
     int work_queue = 128, stream_queue = 32, queue_timeout_ms = 2000;
     int health_interval_ms = 3000, rpm_limit = 0, tpm_limit = 0, max_concurrency = 0;
     int request_timeout_ms = 60000, slow_client_timeout_ms = 5000;
+    int receive_timeout_ms = 10000, rpm_burst = 1;
     std::size_t request_max_bytes = 1024 * 1024, response_max_bytes = 8 * 1024 * 1024,
                 send_high_bytes = 256 * 1024;
     bool auth_enabled = true, retry_http_errors = false;

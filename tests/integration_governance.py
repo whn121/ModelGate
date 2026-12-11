@@ -23,6 +23,8 @@ def main():
         with services(proc) as db:
             cfg = config(up, redis={'enabled': True, 'port': db['redis'], 'prefix': 'testmg', 'lease_ms': 1200},
                          mysql=db['mysql_config'])
+            # This legacy quota test intentionally allows a full RPM burst. Default smoothing is tested separately.
+            cfg.setdefault('traffic', {})['rpm_burst'] = 1000
             gate1, p1 = proc.gate(cfg, 'gate1')
             cfg2 = copy.deepcopy(cfg)
             cfg2['listen']['port'] = port()

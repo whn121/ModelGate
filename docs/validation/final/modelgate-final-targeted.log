@@ -1,0 +1,110 @@
+Internal ctest changing into directory: /tmp/modelgate-final-work
+UpdateCTestConfiguration  from :/tmp/modelgate-final-work/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/tmp/modelgate-final-work/DartConfiguration.tcl
+Test project /tmp/modelgate-final-work
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 9
+    Start  9: integration_round2
+
+9: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-work/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_round2.py"
+9: Working Directory: /tmp/modelgate-final-work
+9: Test timeout computed to be: 180
+test 5
+    Start  5: quota_regression
+
+5: Test command: /tmp/modelgate-final-work/test_quota_regression
+5: Working Directory: /tmp/modelgate-final-work
+5: Test timeout computed to be: 10000000
+5: integer refill/minute boundary/clock rollback/refund/debt/expiry/32-way duplicate/neutral probe: PASS
+1/4 Test  #5: quota_regression .................   Passed    0.43 sec
+test 3
+    Start  3: config
+
+3: Test command: /tmp/modelgate-final-work/test_config
+3: Working Directory: /tmp/modelgate-final-work
+3: Test timeout computed to be: 10000000
+2/4 Test  #3: config ...........................   Passed    0.03 sec
+test 10
+    Start 10: integration_final
+
+10: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-work/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_final.py"
+10: Working Directory: /tmp/modelgate-final-work
+10: Test timeout computed to be: 180
+9: Socket-source failure quarantine, forged XFF ignored, valid keys usable on attacked source: PASS
+9: Saturated data workers: queued tasks expire/close promptly, no upstream calls; control pool stays live: PASS
+10: REAL Redis atomic rejection/duplicate/refund/debt TTL/expired refund/key type/deadline recovery: PASS
+10: Redis paused: request deadline=120ms elapsed_ms=121.140 status=504, zero upstream calls: PASS
+9: MySQL control-plane lock does not occupy data workers: PASS
+10: Absolute receive timeout silent elapsed_ms=264.413: PASS
+10: Absolute receive timeout header elapsed_ms=251.896: PASS
+10: Absolute receive timeout body elapsed_ms=252.077: PASS
+10: SSE flood slow reader: 300ms request deadline overrides 5000ms per-write wait: PASS
+10: HTTP-date Retry-After: one header, no unsafe fallback retry: PASS
+9: All control workers blocked in MySQL: queued control task expires, data request still succeeds: PASS
+9: CONFIG_PROPAGATION_MS {"count": 8, "values": [78.03451400832273, 114.92106399964541, 78.83040599699598, 109.41107299004216, 109.62467300123535, 74.50069701008033, 75.7616320042871, 114.81738700240385], "max": 114.92106399964541}
+10: Traceback (most recent call last):
+10:   File "/home/whn/ModelGate/tests/integration_final.py", line 163, in <module>
+10:     if __name__=='__main__':main()
+10:                             ^^^^^^
+10:   File "/home/whn/ModelGate/tests/integration_final.py", line 120, in main
+10:     status,result=admin('models','POST',{'name':f'large{i}','padding':'x'*700000})
+10:                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10:   File "/home/whn/ModelGate/tests/integration_final.py", line 47, in admin
+10:     s, h, b = call(p, '/admin/'+path, method, body, ADMIN, {'If-Match':str(version)})
+10:               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10:   File "/home/whn/ModelGate/tests/support.py", line 45, in call
+10:     r = c.getresponse()
+10:         ^^^^^^^^^^^^^^^
+10:   File "/usr/lib/python3.12/http/client.py", line 1457, in getresponse
+10:     response.begin()
+10:   File "/usr/lib/python3.12/http/client.py", line 336, in begin
+10:     version, status, reason = self._read_status()
+10:                               ^^^^^^^^^^^^^^^^^^^
+10:   File "/usr/lib/python3.12/http/client.py", line 305, in _read_status
+10:     raise RemoteDisconnected("Remote end closed connection without"
+10: http.client.RemoteDisconnected: Remote end closed connection without response
+3/4 Test #10: integration_final ................***Failed   29.33 sec
+9: B-only MySQL account outage: stale old snapshot survives; A publishes; B unlock reconnects/converges: PASS
+9: REAL WAL: confirmed fdatasync -> MySQL down -> SIGKILL -> scan/replay -> one audit and usage row -> restart idempotency: PASS
+9: MySQL recovery: stale flag clears and second instance converges to later config: PASS
+9: POOL_EXHAUSTION {"redis_errors_total":0,"redis_operation_p50_seconds":0.000156,"redis_operation_p95_seconds":0.000156,"redis_operation_p99_seconds":0.000156,"redis_operation_seconds_sum":0.283185,"redis_operations_total":2,"redis_pool_capacity":1,"redis_pool_in_use":0,"redis_pool_timeouts_total":1,"redis_pool_wait_p50_seconds":0.0,"redis_pool_wait_p95_seconds":0.0,"redis_pool_wait_p99_seconds":0.0,"redis_pool_wait_seconds_sum":0.020081,"redis_reconnects_total":1}
+9: LEASE_RENEWAL {"active_leases":128,"algorithm":"token_bucket","concurrency_limited_total":0,"distributed":true,"lease_release_failed_total":0,"lease_renew_failed_total":0,"lease_renew_skipped_total":0,"quota_state_errors_total":0,"redis_errors_total":0,"redis_operation_p50_seconds":0.000515,"redis_operation_p95_seconds":0.000957,"redis_operation_p99_seconds":0.001124,"redis_operation_seconds_sum":0.217187,"redis_operations_total":4736,"redis_pool_capacity":4,"redis_pool_in_use":0,"redis_pool_timeouts_total":0,"redis_pool_wait_p50_seconds":0.0,"redis_pool_wait_p95_seconds":0.0,"redis_pool_wait_p99_seconds":0.0,"redis_pool_wait_seconds_sum":0.0,"redis_reconnects_total":1,"rpm_burst":1,"rpm_limited_total":0,"tpm_limited_total":0}
+9: RENEW_RELEASE_RACE {"active_leases":0,"algorithm":"token_bucket","concurrency_limited_total":0,"distributed":true,"lease_release_failed_total":0,"lease_renew_failed_total":0,"lease_renew_skipped_total":8,"quota_state_errors_total":0,"redis_errors_total":0,"redis_operation_p50_seconds":0.000465,"redis_operation_p95_seconds":0.000957,"redis_operation_p99_seconds":0.001477,"redis_operation_seconds_sum":0.268533,"redis_operations_total":4967,"redis_pool_capacity":4,"redis_pool_in_use":0,"redis_pool_timeouts_total":0,"redis_pool_wait_p50_seconds":0.0,"redis_pool_wait_p95_seconds":0.000308,"redis_pool_wait_p99_seconds":0.00249,"redis_pool_wait_seconds_sum":0.048853,"redis_reconnects_total":4,"rpm_burst":1,"rpm_limited_total":0,"tpm_limited_total":0}
+9: test_redis_pool: /home/whn/ModelGate/tests/test_redis_pool.cpp:104: int main(): Assertion `r && r->integer == 0' failed.
+9: Traceback (most recent call last):
+9:   File "/home/whn/ModelGate/tests/integration_round2.py", line 160, in <module>
+9:     if __name__=='__main__':main()
+9:                             ^^^^^^
+9:   File "/home/whn/ModelGate/tests/integration_round2.py", line 144, in main
+9:     subprocess.run([BIN.parent/'test_redis_pool'],env=env,check=True,timeout=30)
+9:   File "/usr/lib/python3.12/subprocess.py", line 571, in run
+9:     raise CalledProcessError(retcode, process.args,
+9: subprocess.CalledProcessError: Command '[PosixPath('/tmp/modelgate-final-work/test_redis_pool')]' died with <Signals.SIGABRT: 6>.
+4/4 Test  #9: integration_round2 ...............***Failed   42.79 sec
+
+The following tests passed:
+	quota_regression
+	config
+
+50% tests passed, 2 tests failed out of 4
+
+Label Time Summary:
+final     =  29.33 sec*proc (1 test)
+mysql     =  72.13 sec*proc (2 tests)
+redis     =  72.13 sec*proc (2 tests)
+round2    =  42.79 sec*proc (1 test)
+wal       =  42.79 sec*proc (1 test)
+
+Total Test time (real) =  42.80 sec
+
+The following tests FAILED:
+	  9 - integration_round2 (Failed)
+	 10 - integration_final (Failed)
+Errors while running CTest
+Output from these tests are in: /tmp/modelgate-final-work/Testing/Temporary/LastTest.log
+Use "--rerun-failed --output-on-failure" to re-run the failed cases verbosely.

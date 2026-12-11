@@ -1,0 +1,17 @@
+{
+  "mode": "tsan",
+  "stage": "configure",
+  "command": [
+    "cmake",
+    "-S",
+    "/home/whn/ModelGate",
+    "-B",
+    "/tmp/modelgate-delivery-tsan",
+    "-DCMAKE_BUILD_TYPE=Debug",
+    "-DMODELGATE_TSAN=ON"
+  ],
+  "utc": "2026-12-11T11:14:10.601201+00:00",
+  "elapsed_sec": 5.33304486599809,
+  "exit_code": 0,
+  "log": "docs/validation/final/tsan-configure.log"
+}

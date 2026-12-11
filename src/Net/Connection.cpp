@@ -1,4 +1,5 @@
 #include "Net/Connection.h"
+#include "HttpRequest.h"
 #include "Logger/AsyncLogger.h"
 #include "Metrics/Metrics.h"
 
@@ -72,6 +73,13 @@ void Connection::read()
 
         if (n > 0)
         {
+            if (firstByte_ == std::chrono::steady_clock::time_point{})
+                firstByte_ = std::chrono::steady_clock::now();
+            if (timedOut(std::chrono::steady_clock::now()))
+            {
+                handleClose();
+                return;
+            }
             const size_t bytes = static_cast<size_t>(n);
             turn_bytes+=bytes;
 
@@ -150,6 +158,8 @@ bool Connection::drainFrames()
             Task task;
             task.message_ = protocol_->getMessage();  // 取出解析好的请求消息
 
+            if (auto *request = std::any_cast<HttpRequest>(&task.message_))
+                request->received_at = firstByte_;
             if(taskInitializer_)taskInitializer_(task,peer_address_);
             auto msg = task.message_;
             auto handler = businessHandler_;          // 复制一份，避免成员被并发改
@@ -222,8 +232,11 @@ bool Connection::drainFrames()
 // ---------- 写事件处理 ----------
 void Connection::write()
 {
-    if(state_ != State::Connected)
+    if (state_ != State::Connected)
+        return;
+    if (timedOut(std::chrono::steady_clock::now()))
     {
+        handleClose();
         return;
     }
 
@@ -314,12 +327,34 @@ bool Connection::sendRaw(std::string data)
             std::unique_lock<std::mutex> lock(outputMutex_);
             const bool pressured=outstandingBytes_.load()+n>outputHigh_;
             auto ready=[&]{return !requestAlive() || (pressured ? outstandingBytes_.load()<=outputHigh_/2 : outstandingBytes_.load()+n<=outputHigh_);};
+            const auto stamp = responseDeadlineNs_.load();
+            const auto deadline = stamp
+                                      ? std::chrono::steady_clock::time_point(std::chrono::nanoseconds(stamp))
+                                      : std::chrono::steady_clock::time_point::max();
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                lock.unlock();
+                close();
+                return false;
+            }
             if(loop_->isInLoopThread()) {
                 if(!ready()) { lock.unlock(); close(); return false; }
-            } else if(!outputCv_.wait_for(lock,std::chrono::milliseconds(outputTimeoutMs_),ready)) {
+            }
+            else if (!outputCv_.wait_until(
+                         lock,
+                         std::min(deadline, std::chrono::steady_clock::now() +
+                                                std::chrono::milliseconds(outputTimeoutMs_)),
+                         ready))
+            {
                 lock.unlock(); close(); return false;
             }
             if(!requestAlive())return false;
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                lock.unlock();
+                close();
+                return false;
+            }
             auto current=outstandingBytes_.fetch_add(n)+n;
             auto peak=Metrics::conn_max_send_queue_bytes.load();
             while(current>peak && !Metrics::conn_max_send_queue_bytes.compare_exchange_weak(peak,current)) {}
@@ -348,6 +383,11 @@ void Connection::finishResponse() {
 void Connection::enqueueEncoded(std::string data)
 {
     if (!isConnected()) return;
+    if (timedOut(std::chrono::steady_clock::now()))
+    {
+        handleClose();
+        return;
+    }
 
     bool queueFull = false;
 
@@ -825,8 +865,7 @@ void Connection::onTaskComplete()
             // 投递失败时 closeCallbackPending_ 保持 true，
             // 由 IoThreadPool::stop() 中的 drainClosingConnections() 在
             // EventLoop 线程兜底认领，不会丢失。
-            LOG_ERROR("Connection: failed to schedule finalize close, fd=" + std::to_string(afd_)
-                + "; deferred to drainClosingConnections");
+            LOG_ERROR("Connection: finalize close deferred to loop drain");
         }
 
         return;
@@ -854,8 +893,7 @@ void Connection::onTaskComplete()
                 }
             }
 
-            LOG_ERROR("Connection: failed to schedule final close callback, fd="
-                + std::to_string(afd_));
+            LOG_ERROR("Connection: final close callback rejected by stopped loop");
         }
     }
 }
@@ -943,4 +981,13 @@ void Connection::updateReadInterestForBackpressure()
         LOG_INFO("Connection fd=" + std::to_string(afd_)
             + " send queue low, resume reading");
     }
+}
+
+bool Connection::timedOut(std::chrono::steady_clock::time_point now) const
+{
+    // Called only by the owning loop. Absolute receive time cannot be refreshed by drip traffic.
+    if (!requestDispatched_)
+        return now - acceptedAt_ >= std::chrono::milliseconds(receiveTimeoutMs_);
+    const auto deadline = responseDeadlineNs_.load();
+    return deadline && now.time_since_epoch() >= std::chrono::nanoseconds(deadline);
 }

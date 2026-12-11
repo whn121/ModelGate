@@ -1,0 +1,7 @@
+REAL llama.cpp models through authenticated gateway: PASS
+REAL non-stream iteration=0 status=200 upstream=up-a usage={'completion_tokens': 10, 'prompt_tokens': 30, 'total_tokens': 40, 'prompt_tokens_details': {'cached_tokens': 0}}
+REAL non-stream iteration=1 status=200 upstream=up-b usage={'completion_tokens': 16, 'prompt_tokens': 30, 'total_tokens': 46, 'prompt_tokens_details': {'cached_tokens': 0}}
+REAL non-stream iteration=2 status=200 upstream=up-a usage={'completion_tokens': 16, 'prompt_tokens': 30, 'total_tokens': 46, 'prompt_tokens_details': {'cached_tokens': 29}}
+REAL SSE delta + final usage + DONE: PASS
+REAL upstream process failure -> second model process: PASS
+REAL client disconnect releases active request: PASS

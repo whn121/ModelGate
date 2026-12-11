@@ -40,6 +40,16 @@ public:
     void finishResponse();
     bool requestAlive() const { return isConnected() && !peerReadClosed_.load(); }
     void configureOutput(std::size_t high, int timeout_ms) { outputHigh_=high; outputTimeoutMs_=timeout_ms; }
+    void configureReceive(int timeout_ms)
+    {
+        receiveTimeoutMs_ = timeout_ms;
+    }
+    void setResponseDeadline(std::chrono::steady_clock::time_point deadline)
+    {
+        responseDeadlineNs_ =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count();
+    }
+    bool timedOut(std::chrono::steady_clock::time_point now) const;
 
     void setTaskInitializer(std::function<void(Task&,const std::string&)> f) { taskInitializer_=std::move(f); }
     Channel* getChannel();                                // 返回内部的 Channel 指针
@@ -123,6 +133,9 @@ private:
     std::atomic<std::size_t> outstandingBytes_{0};
     std::size_t outputHigh_=256*1024;
     int outputTimeoutMs_=5000;
+    int receiveTimeoutMs_ = 10000;
+    std::chrono::steady_clock::time_point acceptedAt_ = std::chrono::steady_clock::now(), firstByte_{};
+    std::atomic<long long> responseDeadlineNs_{0};
     bool idleTimeoutEnabled_ = true;
 
     // 已投递但尚未执行的发送回调数量。配合上面,防止任务刚投递到eventloop就关闭,然后看task没任务直接退出
@@ -189,5 +202,4 @@ private:
 
     // 根据发送队列水位, 决定暂停还是恢复读事件
     void updateReadInterestForBackpressure();
-
 };

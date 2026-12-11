@@ -1,0 +1,37 @@
+[  2%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/HttpProtocol.cpp.o
+[  4%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/TrafficController.cpp.o
+[  6%] Linking CXX static library libmodelgate_core.a
+[ 50%] Built target modelgate_core
+[ 54%] Linking CXX executable modelgate
+[ 54%] Building CXX object CMakeFiles/test_http_parser.dir/tests/test_http_parser.cpp.o
+[ 56%] Built target modelgate
+/home/whn/ModelGate/tests/test_http_parser.cpp: In function ‘int main()’:
+/home/whn/ModelGate/tests/test_http_parser.cpp:127:28: warning: loop variable ‘value’ creates a copy from type ‘const std::string’ {aka ‘const std::__cxx11::basic_string<char>’} [-Wrange-loop-construct]
+  127 |     for (const std::string value : {std::string("\vbad"), std::string("bad\f"), std::string(1, '\0')})
+      |                            ^~~~~
+/home/whn/ModelGate/tests/test_http_parser.cpp:127:28: note: use reference type to prevent copying
+  127 |     for (const std::string value : {std::string("\vbad"), std::string("bad\f"), std::string(1, '\0')})
+      |                            ^~~~~
+      |                            &
+[ 58%] Linking CXX executable test_router
+[ 60%] Built target test_router
+[ 62%] Linking CXX executable test_config
+[ 64%] Linking CXX executable test_http_parser
+[ 66%] Built target test_config
+[ 68%] Linking CXX executable test_traffic
+[ 68%] Built target test_http_parser
+[ 70%] Linking CXX executable test_quota_regression
+[ 72%] Built target test_traffic
+[ 75%] Linking CXX executable test_quota_redis
+[ 77%] Built target test_quota_regression
+[ 79%] Linking CXX executable test_persistence
+[ 81%] Built target test_quota_redis
+[ 83%] Linking CXX executable test_wal
+[ 85%] Built target test_persistence
+[ 87%] Linking CXX executable test_deadlines
+[ 89%] Built target test_wal
+[ 91%] Linking CXX executable test_redis_pool
+[ 93%] Built target test_deadlines
+[ 95%] Linking CXX executable test_wal_commit_crash
+[ 97%] Built target test_redis_pool
+[100%] Built target test_wal_commit_crash

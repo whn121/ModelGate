@@ -1,0 +1,16 @@
+COMMAND ["cmake", "-S", "/home/whn/ModelGate", "-B", "/tmp/modelgate-delivery-tsan2", "-DCMAKE_BUILD_TYPE=Debug", "-DMODELGATE_TSAN=ON"]
+UTC 2026-12-11T11:24:38.073886+00:00
+-- The CXX compiler identification is GNU 13.3.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE  
+-- Found CURL: /usr/lib/x86_64-linux-gnu/libcurl.so (found suitable version "8.5.0", minimum required is "7.85")  
+-- Found OpenSSL: /usr/lib/x86_64-linux-gnu/libcrypto.so (found version "3.0.13")  
+-- Configuring done (5.4s)
+-- Generating done (0.0s)
+-- Build files have been written to: /tmp/modelgate-delivery-tsan2

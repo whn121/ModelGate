@@ -1,0 +1,16 @@
+{
+  "mode": "release",
+  "stage": "configure",
+  "command": [
+    "cmake",
+    "-S",
+    "/home/whn/ModelGate",
+    "-B",
+    "/tmp/modelgate-delivery-release",
+    "-DCMAKE_BUILD_TYPE=Release"
+  ],
+  "utc": "2026-12-11T11:11:42.745864+00:00",
+  "elapsed_sec": 4.371366691993899,
+  "exit_code": 0,
+  "log": "docs/validation/final/release-configure.log"
+}

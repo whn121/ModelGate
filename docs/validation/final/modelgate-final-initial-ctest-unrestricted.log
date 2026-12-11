@@ -1,0 +1,83 @@
+Internal ctest changing into directory: /tmp/modelgate-final-work
+Test project /tmp/modelgate-final-work
+      Start  9: integration_round2
+      Start 10: integration_stream
+ 1/16 Test #10: integration_stream ...............   Passed    1.42 sec
+      Start 11: integration_quota
+ 2/16 Test #11: integration_quota ................   Passed    1.78 sec
+      Start 12: integration_failover
+ 3/16 Test #12: integration_failover .............   Passed    1.50 sec
+      Start 13: integration_bind
+ 4/16 Test #13: integration_bind .................   Passed    0.28 sec
+      Start 15: integration_faults
+ 5/16 Test #15: integration_faults ...............   Passed    7.36 sec
+      Start 16: integration_governance
+ 6/16 Test  #9: integration_round2 ...............***Failed   19.86 sec
+Socket-source failure quarantine, forged XFF ignored, valid keys usable on attacked source: PASS
+Saturated data workers: queued tasks expire/close promptly, no upstream calls; control pool stays live: PASS
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_round2.py", line 160, in <module>
+    if __name__=='__main__':main()
+                            ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_round2.py", line 64, in main
+    proc.stop(lock);s,_=pending.result(timeout=6);assert s in (200,503)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/concurrent/futures/_base.py", line 456, in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/concurrent/futures/_base.py", line 401, in __get_result
+    raise self._exception
+  File "/usr/lib/python3.12/concurrent/futures/thread.py", line 58, in run
+    result = self.fn(*self.args, **self.kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/integration_round2.py", line 29, in admin
+    v=status(p)['version'];s,_,data=call(p,'/admin/'+path,method,body,ADMIN,{'If-Match':str(v)})
+                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/support.py", line 45, in call
+    r = c.getresponse()
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/http/client.py", line 1457, in getresponse
+    response.begin()
+  File "/usr/lib/python3.12/http/client.py", line 336, in begin
+    version, status, reason = self._read_status()
+                              ^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/http/client.py", line 305, in _read_status
+    raise RemoteDisconnected("Remote end closed connection without"
+http.client.RemoteDisconnected: Remote end closed connection without response
+
+      Start  4: traffic
+ 7/16 Test  #4: traffic ..........................   Passed    1.31 sec
+      Start  5: quota_regression
+ 8/16 Test  #5: quota_regression .................   Passed    0.44 sec
+      Start  7: wal_format
+ 9/16 Test  #7: wal_format .......................   Passed    0.49 sec
+      Start  6: persistence_queue
+10/16 Test  #6: persistence_queue ................   Passed    0.11 sec
+      Start  8: deadlines
+11/16 Test  #8: deadlines ........................   Passed    0.05 sec
+      Start 14: integration_cli
+12/16 Test #14: integration_cli ..................   Passed    0.05 sec
+      Start  2: router
+13/16 Test  #2: router ...........................   Passed    0.01 sec
+      Start  3: config
+14/16 Test  #3: config ...........................   Passed    0.00 sec
+      Start  1: http_parser
+15/16 Test  #1: http_parser ......................   Passed    0.00 sec
+16/16 Test #16: integration_governance ...........   Passed   35.06 sec
+
+94% tests passed, 1 tests failed out of 16
+
+Label Time Summary:
+faults           =   7.36 sec*proc (1 test)
+load             =   7.36 sec*proc (1 test)
+multi_process    =  35.06 sec*proc (1 test)
+mysql            =  54.93 sec*proc (2 tests)
+redis            =  54.93 sec*proc (2 tests)
+round2           =  19.86 sec*proc (1 test)
+wal              =  19.86 sec*proc (1 test)
+
+Total Test time (real) =  47.41 sec
+
+The following tests FAILED:
+	  9 - integration_round2 (Failed)
+Errors while running CTest

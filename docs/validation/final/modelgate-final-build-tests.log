@@ -1,0 +1,16 @@
+[ 52%] Built target modelgate_core
+[ 56%] Built target test_http_parser
+[ 60%] Built target modelgate
+[ 67%] Built target test_router
+[ 65%] Building CXX object CMakeFiles/test_config.dir/tests/test_config.cpp.o
+[ 71%] Built target test_traffic
+[ 73%] Building CXX object CMakeFiles/test_quota_regression.dir/tests/test_quota_regression.cpp.o
+[ 76%] Linking CXX executable test_config
+[ 76%] Built target test_config
+[ 80%] Built target test_persistence
+[ 84%] Built target test_wal
+[ 89%] Built target test_deadlines
+[ 93%] Built target test_redis_pool
+[ 97%] Built target test_wal_commit_crash
+[100%] Linking CXX executable test_quota_regression
+[100%] Built target test_quota_regression

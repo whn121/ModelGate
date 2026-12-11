@@ -1,0 +1,2 @@
+{"probe": "redis_deadline", "configured_ms": 50, "elapsed_ms": 426.2193149916129, "status": 504, "body": "{\"error\":{\"code\":\"UPSTREAM_TIMEOUT\",\"message\":\"UPSTREAM_TIMEOUT\",\"type\":\"modelgate_error\"}}"}
+{"probe": "slow_header", "elapsed_sec": 70.00170286200591, "response": "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 65\r\nConnection: close\r\n\r\n{\"active\":0,\"config_version\":1,\"healthy\":1,\"service\":\"ModelGate\"}"}

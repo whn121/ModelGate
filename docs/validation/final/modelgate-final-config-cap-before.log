@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "/tmp/modelgate-config-cap-baseline.py", line 12, in <module>
+    assert code==201,(code,body)
+           ^^^^^^^^^
+AssertionError: (503, b'{"error":{"code":"PERSISTENCE_UNAVAILABLE","message":"PERSISTENCE_UNAVAILABLE","type":"modelgate_error"}}')

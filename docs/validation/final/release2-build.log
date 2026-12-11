@@ -1,0 +1,63 @@
+COMMAND ["cmake", "--build", "/tmp/modelgate-delivery-release2", "-j2"]
+UTC 2026-12-11T11:20:46.271851+00:00
+[  4%] Building CXX object CMakeFiles/modelgate_core.dir/src/Net/Socket.cpp.o
+[  4%] Building CXX object CMakeFiles/modelgate_core.dir/src/Net/Buffer.cpp.o
+[  6%] Building CXX object CMakeFiles/modelgate_core.dir/src/Net/Connection.cpp.o
+[  8%] Building CXX object CMakeFiles/modelgate_core.dir/src/ThreadPool/TaskQueue.cpp.o
+[ 10%] Building CXX object CMakeFiles/modelgate_core.dir/src/ThreadPool/WorkThreadPool.cpp.o
+[ 12%] Building CXX object CMakeFiles/modelgate_core.dir/src/ThreadPool/IoThreadPool.cpp.o
+[ 14%] Building CXX object CMakeFiles/modelgate_core.dir/src/Reactor/Channel.cpp.o
+[ 18%] Building CXX object CMakeFiles/modelgate_core.dir/src/Reactor/EventLoop.cpp.o
+[ 18%] Building CXX object CMakeFiles/modelgate_core.dir/src/Reactor/Acceptor.cpp.o
+[ 20%] Building CXX object CMakeFiles/modelgate_core.dir/src/Server/Server.cpp.o
+[ 22%] Building CXX object CMakeFiles/modelgate_core.dir/src/Common/Config.cpp.o
+[ 25%] Building CXX object CMakeFiles/modelgate_core.dir/src/Logger/AsyncLogger.cpp.o
+[ 27%] Building CXX object CMakeFiles/modelgate_core.dir/src/Metrics/Metrics.cpp.o
+[ 29%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/HttpProtocol.cpp.o
+[ 31%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/ModelGateConfig.cpp.o
+[ 33%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/UpstreamRegistry.cpp.o
+[ 35%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/UpstreamClient.cpp.o
+[ 37%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/ModelGateService.cpp.o
+[ 39%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/RequestContext.cpp.o
+[ 41%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/RedisPool.cpp.o
+[ 43%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/TrafficController.cpp.o
+[ 45%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/AuditWal.cpp.o
+[ 47%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/Persistence.cpp.o
+[ 50%] Linking CXX static library libmodelgate_core.a
+[ 50%] Built target modelgate_core
+[ 52%] Building CXX object CMakeFiles/modelgate.dir/src/main.cpp.o
+[ 54%] Building CXX object CMakeFiles/test_http_parser.dir/tests/test_http_parser.cpp.o
+[ 56%] Linking CXX executable test_http_parser
+[ 56%] Built target test_http_parser
+[ 58%] Building CXX object CMakeFiles/test_router.dir/tests/test_router.cpp.o
+[ 60%] Linking CXX executable modelgate
+[ 60%] Built target modelgate
+[ 62%] Building CXX object CMakeFiles/test_config.dir/tests/test_config.cpp.o
+[ 64%] Linking CXX executable test_router
+[ 64%] Built target test_router
+[ 66%] Building CXX object CMakeFiles/test_traffic.dir/tests/test_traffic.cpp.o
+[ 68%] Linking CXX executable test_traffic
+[ 68%] Built target test_traffic
+[ 70%] Building CXX object CMakeFiles/test_quota_regression.dir/tests/test_quota_regression.cpp.o
+[ 72%] Linking CXX executable test_config
+[ 72%] Built target test_config
+[ 75%] Building CXX object CMakeFiles/test_quota_redis.dir/tests/test_quota_redis.cpp.o
+[ 77%] Linking CXX executable test_quota_regression
+[ 77%] Built target test_quota_regression
+[ 79%] Building CXX object CMakeFiles/test_persistence.dir/tests/test_persistence.cpp.o
+[ 81%] Linking CXX executable test_quota_redis
+[ 81%] Built target test_quota_redis
+[ 83%] Building CXX object CMakeFiles/test_wal.dir/tests/test_wal.cpp.o
+[ 85%] Linking CXX executable test_persistence
+[ 85%] Built target test_persistence
+[ 87%] Building CXX object CMakeFiles/test_deadlines.dir/tests/test_deadlines.cpp.o
+[ 91%] Linking CXX executable test_wal
+[ 91%] Linking CXX executable test_deadlines
+[ 91%] Built target test_deadlines
+[ 93%] Building CXX object CMakeFiles/test_redis_pool.dir/tests/test_redis_pool.cpp.o
+[ 93%] Built target test_wal
+[ 95%] Building CXX object CMakeFiles/test_wal_commit_crash.dir/tests/test_wal_commit_crash.cpp.o
+[ 97%] Linking CXX executable test_wal_commit_crash
+[ 97%] Built target test_wal_commit_crash
+[100%] Linking CXX executable test_redis_pool
+[100%] Built target test_redis_pool

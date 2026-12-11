@@ -1,0 +1,14 @@
+{
+  "mode": "asan",
+  "stage": "build",
+  "command": [
+    "cmake",
+    "--build",
+    "/tmp/modelgate-delivery-asan2",
+    "-j2"
+  ],
+  "utc": "2026-12-11T11:20:47.356076+00:00",
+  "elapsed_sec": 50.68520524899941,
+  "exit_code": 0,
+  "log": "docs/validation/final/asan2-build.log"
+}

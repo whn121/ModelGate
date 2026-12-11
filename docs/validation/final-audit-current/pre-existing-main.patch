@@ -1,0 +1,24 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index e64f51d..54dafbf 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -70,13 +70,16 @@ int main(int argc, char* argv[])
+                 fd, std::make_unique<Channel>(fd), loop,
+                 std::make_unique<HttpProtocol>(cfg.request_max_bytes));
+             std::weak_ptr<Connection> weak=conn;
+-            conn->setTaskInitializer([weak,&cfg](Task& task,const std::string& peer){
+-                if(auto* request=std::any_cast<HttpRequest>(&task.message_)){
++            conn->setTaskInitializer([weak,&cfg](Task& task,const std::string& peer)
++            {
++                if(auto* request=std::any_cast<HttpRequest>(&task.message_))
++                {
+                     request->peer_address=peer;task.enqueued=request->received_at;
+                     task.control=request->path.rfind("/admin/",0)==0 || request->path=="/metrics" || request->path=="/healthz";
+                 }
+                 task.deadline=task.enqueued+std::chrono::milliseconds(task.control?cfg.control_timeout_ms:cfg.queue_timeout_ms);
+-                task.onExpire_=[weak]{if(auto c=weak.lock()){
++                task.onExpire_=[weak]{if(auto c=weak.lock())
++                {
+                     HttpResponse response;response.status=503;response.body="{\"error\":{\"code\":\"QUEUE_TIMEOUT\",\"message\":\"QUEUE_TIMEOUT\",\"type\":\"modelgate_error\"}}";
+                     c->sendRaw(response.serialize());c->finishResponse();
+                 }};

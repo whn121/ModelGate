@@ -113,7 +113,7 @@ If-Match: <当前配置版本整数>
 | 503 | `REDIS_UNAVAILABLE`、`NO_HEALTHY_UPSTREAM`、`QUEUE_TIMEOUT`、`PERSISTENCE_UNAVAILABLE` |
 | 504 | `UPSTREAM_TIMEOUT` |
 
-上游 >=400 的 body 不会原样反射，错误码替换为 `UPSTREAM_HTTP_xxx`。网关自己产生的 429 返回保守的 `Retry-After: 60`。
+上游 >=400 的 body 不会原样反射，错误码替换为 `UPSTREAM_HTTP_xxx`。网关自己产生的 429 返回保守的 `Retry-After: 60`，不是精确的桶可用时间。上游合法数字或 HTTP-date Retry-After 原值透传且只有一个头，并阻止透明 HTTP 错误重试。
 
 ## SSE 失败
 
@@ -133,3 +133,13 @@ data: {"error":{"code":"STREAM_ABORTED_AFTER_BYTES"},"request_id":"..."}
 - 不内置 TLS，由外层反向代理终止。
 - TPM 是声明预算，不是 tokenizer 计算值。
 - 未启用 MySQL 时，管理元数据重启丢失；审计/usage 查询返回 503。
+
+## 额度、截止与一致性
+
+RPM 速率=rpm/60秒，容量=min(rpm,traffic.rpm_burst)，默认 burst=1；TPM 速率=tpm/60秒、容量=tpm。三个 scope 同时检查；拒绝不扣业务额度。不是整分钟重置，也不是严格滑动窗口。RPM 成功准入不退款；TPM 按实际 usage 调整，缺失/失租/未知结果保留预留，超额形成欠账。显式提高 burst 接受更大突发。
+
+接收总时限默认 10s，执行从首字节起计算；超时任务不再调用上游。网络层会关闭超时连接，小超时错误有固定 100ms 发送宽限；已提交 SSE 不保证还能发送错误事件。客户端 FIN 按取消处理，不支持通用半关闭等待响应。
+
+管理写成功表示配置事务完成并发布本实例快照；其他实例 Poll 最终一致。轮换/禁用只影响新请求，旧 SSE 保留快照；DB 失联节点可能继续接受旧 key，以 stale 指标显示。若客户端在写事务中超时，应重新查询版本，不能假定写入没有发生。配置总量 2MiB，超限 400。
+
+所有聊天终态尝试记录 request_id 日志/审计；HTTP 成功不等于审计已 fsync/COMMIT。异步队列/WAL 满可能丢弃并通过指标报告。

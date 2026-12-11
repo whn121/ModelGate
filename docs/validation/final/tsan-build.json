@@ -1,0 +1,14 @@
+{
+  "mode": "tsan",
+  "stage": "build",
+  "command": [
+    "cmake",
+    "--build",
+    "/tmp/modelgate-delivery-tsan",
+    "-j2"
+  ],
+  "utc": "2026-12-11T11:14:15.961747+00:00",
+  "elapsed_sec": 41.52665911099757,
+  "exit_code": 0,
+  "log": "docs/validation/final/tsan-build.log"
+}

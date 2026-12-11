@@ -31,11 +31,20 @@ struct RequestContext
     bool stream = false, admitted = false, audit_recorded = false;
     int http_status = 0;
     long long request_time = UnixMillis();
-    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now(), deadline;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now(),
+                                          deadline = std::chrono::steady_clock::time_point::max();
+    std::atomic<long long> lease_until_ns{0};
     std::atomic<State> state{State::RECEIVED};
     std::atomic<bool> cancelled{false}, terminal{false};
     std::function<bool()> client_alive;
     nlohmann::json usage = nullptr;
+    bool LeaseAlive() const
+    {
+        const auto until = lease_until_ns.load();
+        return until == 0 || std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch())
+                                     .count() < until;
+    }
     bool Finish(State s)
     {
         bool expected = false;

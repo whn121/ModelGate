@@ -12,7 +12,8 @@ struct Lease
 {
     std::string id;
     std::vector<std::string> scopes;
-    long long window = 0, budget = 0;
+    long long budget = 0;
+    std::chrono::steady_clock::time_point valid_until;
     bool released = false;
     std::mutex mutex;
     std::weak_ptr<RequestContext> context;
@@ -35,12 +36,15 @@ class TrafficController
     std::mutex renew_mutex_;
     struct Bucket
     {
-        long long window = 0, rpm = 0, tpm = 0;
+        long long at = 0, rpm = 0, tpm = 0;
+        int rpm_limit = 0, tpm_limit = 0;
+        bool faulted = false;
         std::map<std::string, long long> leases;
     };
     std::unordered_map<std::string, Bucket> local_;
     std::map<std::string, std::shared_ptr<Lease>> leases_;
+    std::map<std::string, long long> seen_;
     std::atomic<long long> rpm_limited_{0}, tpm_limited_{0}, concurrency_limited_{0}, renew_failed_{0},
-        renew_skipped_{0};
+        renew_skipped_{0}, release_failed_{0}, quota_faults_{0};
 };
 } // namespace modelgate

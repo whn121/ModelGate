@@ -1,0 +1,439 @@
+{
+  "inference": "real llama.cpp",
+  "model_file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+  "instances": 2,
+  "redis_mysql_wal": true,
+  "events": [
+    {
+      "event": "Independent llama.cpp services ready",
+      "instances": 2,
+      "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+    },
+    {
+      "event": "ModelGate independently started",
+      "version": 1,
+      "upstreams": [
+        {
+          "circuit": "CLOSED",
+          "enabled": false,
+          "failures": 0,
+          "half_open_active": 0,
+          "healthy": true,
+          "model": "m",
+          "name": "bootstrap-disabled"
+        }
+      ]
+    },
+    {
+      "event": "Registered real upstream",
+      "name": "real-0",
+      "version": 2
+    },
+    {
+      "event": "Registered real upstream",
+      "name": "real-1",
+      "version": 3
+    },
+    {
+      "event": "Logical model and Agent created; key generated without printing its value",
+      "model": "m",
+      "agent": "interview",
+      "key_id": "b4705ba4c89e2648fe49e813da3259898ff48ee537fea0b6"
+    },
+    {
+      "event": "Real JSON response",
+      "request_id": "824507a7222f1d04dc5706b6fb9538b2be98294540c5f284",
+      "upstream": "real-0",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "elapsed_ms": 346.97482200863305,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized endpoints are accessed"
+    },
+    {
+      "event": "Real SSE finished",
+      "request_id": "2afa10515de5436ac8f328bba079c5d3df082dfc1f172baa",
+      "upstream": "real-1",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "done": true
+    },
+    {
+      "event": "Round robin observed",
+      "routes": [
+        "real-0",
+        "real-1"
+      ]
+    },
+    {
+      "event": "Real JSON response",
+      "request_id": "53b6416fc626ddc2b707f074acf89bcc365cfa4fe679605a",
+      "upstream": "real-0",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "elapsed_ms": 87.81782900041435,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized services can access"
+    },
+    {
+      "event": "Gateway rejected request",
+      "status": 429,
+      "error": {
+        "code": "RPM_LIMIT",
+        "message": "RPM_LIMIT",
+        "type": "modelgate_error"
+      }
+    },
+    {
+      "event": "RPM bucket enforced",
+      "rate_per_minute": 1,
+      "burst_capacity": 1
+    },
+    {
+      "event": "Gateway rejected request",
+      "status": 429,
+      "error": {
+        "code": "TPM_LIMIT",
+        "message": "TPM_LIMIT",
+        "type": "modelgate_error"
+      }
+    },
+    {
+      "event": "Real JSON response",
+      "request_id": "f27f8c50cb0f4618524841c1c191ec40a0c627e7678e020e",
+      "upstream": "real-1",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "elapsed_ms": 94.12912400148343,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized services can access"
+    },
+    {
+      "event": "Gateway rejected request",
+      "status": 429,
+      "error": {
+        "code": "TPM_LIMIT",
+        "message": "TPM_LIMIT",
+        "type": "modelgate_error"
+      }
+    },
+    {
+      "event": "TPM reservation settled using real usage",
+      "capacity": 128,
+      "missing_usage_policy": "retain reservation"
+    },
+    {
+      "event": "Gateway rejected request",
+      "status": 429,
+      "error": {
+        "code": "CONCURRENCY_LIMIT",
+        "message": "CONCURRENCY_LIMIT",
+        "type": "modelgate_error"
+      }
+    },
+    {
+      "event": "Concurrency=1 enforced; real SSE disconnect releases lease",
+      "active_requests": 0
+    },
+    {
+      "event": "Real JSON response",
+      "request_id": "99de385460f0b74b3df9e9642ba180b7d8c5991d350b5aa5",
+      "upstream": "real-1",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "elapsed_ms": 93.5466480004834,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized services can access"
+    },
+    {
+      "event": "Real connection failure opens circuit and safely switches before POST",
+      "failed": "real-0",
+      "selected": "real-1",
+      "circuit": "OPEN",
+      "tried": "2"
+    },
+    {
+      "event": "Real JSON response",
+      "request_id": "c7c9540a82aec12f16dd2661bc98a045c93dc53f2c893974",
+      "upstream": "real-0",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "elapsed_ms": 148.06151000084355,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized endpoints are accessed"
+    },
+    {
+      "event": "Real JSON response",
+      "request_id": "d81c404dae71caed907d586e49ddcebbf82eb8d33184af55",
+      "upstream": "real-1",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "elapsed_ms": 95.32815800048411,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized services can access"
+    },
+    {
+      "event": "Real JSON response",
+      "request_id": "1acd86a3382b28c426e16cc65018f6dffa8c2231c2ad5898",
+      "upstream": "real-0",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "elapsed_ms": 95.93684300489258,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized services can access"
+    },
+    {
+      "event": "Real upstream restarted and recovered",
+      "routes": [
+        "real-0",
+        "real-1"
+      ],
+      "circuits": [
+        {
+          "circuit": "CLOSED",
+          "enabled": false,
+          "failures": 0,
+          "half_open_active": 0,
+          "healthy": true,
+          "model": "m",
+          "name": "bootstrap-disabled"
+        },
+        {
+          "circuit": "CLOSED",
+          "enabled": true,
+          "failures": 0,
+          "half_open_active": 0,
+          "healthy": true,
+          "model": "m",
+          "name": "real-0"
+        },
+        {
+          "circuit": "CLOSED",
+          "enabled": true,
+          "failures": 0,
+          "half_open_active": 0,
+          "healthy": true,
+          "model": "m",
+          "name": "real-1"
+        }
+      ]
+    },
+    {
+      "event": "Real MySQL audit and usage linked to response",
+      "request_id": "824507a7222f1d04dc5706b6fb9538b2be98294540c5f284",
+      "upstream": "real-0",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66
+      }
+    },
+    {
+      "event": "Persistence and WAL state",
+      "audit_dropped_total": 0,
+      "audit_queue_size": 1,
+      "audit_write_failed_total": 0,
+      "audit_write_success_total": 12,
+      "mysql_connection_errors_total": 0,
+      "wal_appended_total": 12,
+      "wal_bytes": 0,
+      "wal_checkpoint_sequence": 12,
+      "wal_durable_sequence": 12,
+      "wal_enabled": true,
+      "wal_errors_total": 0,
+      "wal_faulted": false,
+      "wal_full_total": 0,
+      "wal_pending_records": 0,
+      "wal_recovered_total": 0,
+      "wal_sync_total": 9,
+      "wal_tail_truncated_total": 0
+    },
+    {
+      "event": "Observable request/limit/persistence metrics",
+      "lines": [
+        "modelgate_requests_with_usage_total 8",
+        "modelgate_usage_tokens_total 528",
+        "modelgate_requests_total 13",
+        "modelgate_requests_success_total 8",
+        "modelgate_requests_failed_total 4",
+        "modelgate_requests_limited_total 4",
+        "modelgate_requests_cancelled_total 1",
+        "modelgate_active_requests 0",
+        "modelgate_concurrency_limited_total 1",
+        "modelgate_lease_release_failed_total 0",
+        "modelgate_rpm_limited_total 1",
+        "modelgate_tpm_limited_total 2",
+        "modelgate_wal_pending_records 0"
+      ]
+    },
+    {
+      "event": "Gateway rejected request",
+      "status": 401,
+      "error": {
+        "code": "INVALID_API_KEY",
+        "message": "INVALID_API_KEY",
+        "type": "modelgate_error"
+      }
+    },
+    {
+      "event": "Key disabled: next request rejected",
+      "status": 401
+    }
+  ],
+  "requests": [
+    {
+      "request_id": "824507a7222f1d04dc5706b6fb9538b2be98294540c5f284",
+      "upstream": "real-0",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "elapsed_ms": 346.97482200863305,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized endpoints are accessed"
+    },
+    {
+      "request_id": "2afa10515de5436ac8f328bba079c5d3df082dfc1f172baa",
+      "upstream": "real-1",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "stream": true
+    },
+    {
+      "request_id": "53b6416fc626ddc2b707f074acf89bcc365cfa4fe679605a",
+      "upstream": "real-0",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "elapsed_ms": 87.81782900041435,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized services can access"
+    },
+    {
+      "request_id": "f27f8c50cb0f4618524841c1c191ec40a0c627e7678e020e",
+      "upstream": "real-1",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "elapsed_ms": 94.12912400148343,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized services can access"
+    },
+    {
+      "request_id": "99de385460f0b74b3df9e9642ba180b7d8c5991d350b5aa5",
+      "upstream": "real-1",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "elapsed_ms": 93.5466480004834,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized services can access"
+    },
+    {
+      "request_id": "c7c9540a82aec12f16dd2661bc98a045c93dc53f2c893974",
+      "upstream": "real-0",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      },
+      "elapsed_ms": 148.06151000084355,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized endpoints are accessed"
+    },
+    {
+      "request_id": "d81c404dae71caed907d586e49ddcebbf82eb8d33184af55",
+      "upstream": "real-1",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "elapsed_ms": 95.32815800048411,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized services can access"
+    },
+    {
+      "request_id": "1acd86a3382b28c426e16cc65018f6dffa8c2231c2ad5898",
+      "upstream": "real-0",
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 42,
+        "total_tokens": 66,
+        "prompt_tokens_details": {
+          "cached_tokens": 41
+        }
+      },
+      "elapsed_ms": 95.93684300489258,
+      "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized services can access"
+    }
+  ],
+  "elapsed_sec": 22.84769464599958,
+  "result": "PASS"
+}

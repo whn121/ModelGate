@@ -28,7 +28,7 @@ EventLoop::EventLoop() : owner_thread_id_ (std::this_thread::get_id())
     }
 
     // 每 5 秒扫描一次，检查超过 60 秒无活动的连接
-    setTimer(5, [this] { checkIdleConnections(60);});
+    setTimer(100, [this] { checkIdleConnections(60); });
 }
 
 EventLoop::~EventLoop()
@@ -457,7 +457,7 @@ void EventLoop::assertInLoopThread() const
     }
 }
 
-void EventLoop::setTimer(int interval_sec, std::function<void()> cb)
+void EventLoop::setTimer(int interval_ms, std::function<void()> cb)
 {
     timerCallback_ = std::move(cb);
 
@@ -471,8 +471,9 @@ void EventLoop::setTimer(int interval_sec, std::function<void()> cb)
 
     //设置周期：首次 interval_sec 后触发，之后每 interval_sec 触发一次
     struct itimerspec its {};
-    its.it_value.tv_sec = interval_sec;
-    its.it_interval.tv_sec = interval_sec;
+    its.it_value.tv_sec = interval_ms / 1000;
+    its.it_value.tv_nsec = (interval_ms % 1000) * 1000000L;
+    its.it_interval = its.it_value;
 
     if (::timerfd_settime(timerfd_, 0, &its, nullptr) < 0)
     {
@@ -487,8 +488,7 @@ void EventLoop::setTimer(int interval_sec, std::function<void()> cb)
     timerChannel_->setreadCallBack ([this] { handleTimer(); });
     updateChannel (timerChannel_.get(), EPOLLIN);
 
-    LOG_INFO("Timer set to " + std::to_string(interval_sec) + "s interval");
-
+    LOG_INFO("Timer set to " + std::to_string(interval_ms) + "ms interval");
 }
 
 void EventLoop::handleTimer()
@@ -519,7 +519,8 @@ void EventLoop::checkIdleConnections(int timeout_sec)
 
     for (const auto& [fd, conn] : connections_)
     {
-        if (conn->idleTimeoutEnabled() && conn->idleSeconds() > timeout_sec)
+        if (conn->timedOut(std::chrono::steady_clock::now()) ||
+            (conn->idleTimeoutEnabled() && conn->idleSeconds() > timeout_sec))
         {
             timeout_fds.push_back(fd);
         }

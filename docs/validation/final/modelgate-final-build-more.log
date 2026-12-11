@@ -1,0 +1,44 @@
+[  4%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/ModelGateConfig.cpp.o
+[  4%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/RedisPool.cpp.o
+[  6%] Linking CXX static library libmodelgate_core.a
+[ 50%] Built target modelgate_core
+[ 54%] Building CXX object CMakeFiles/modelgate.dir/src/main.cpp.o
+[ 54%] Linking CXX executable test_http_parser
+[ 56%] Built target test_http_parser
+[ 58%] Linking CXX executable test_router
+[ 60%] Built target test_router
+[ 62%] Building CXX object CMakeFiles/test_config.dir/tests/test_config.cpp.o
+[ 64%] Linking CXX executable modelgate
+[ 64%] Built target modelgate
+[ 66%] Linking CXX executable test_traffic
+[ 68%] Built target test_traffic
+[ 70%] Linking CXX executable test_quota_regression
+[ 72%] Built target test_quota_regression
+[ 75%] Building CXX object CMakeFiles/test_quota_redis.dir/tests/test_quota_redis.cpp.o
+[ 77%] Linking CXX executable test_config
+[ 77%] Built target test_config
+[ 79%] Linking CXX executable test_persistence
+/home/whn/ModelGate/tests/test_quota_redis.cpp: In function ‘int main()’:
+/home/whn/ModelGate/tests/test_quota_redis.cpp:61:5: warning: this ‘for’ clause does not guard... [-Wmisleading-indentation]
+   61 |     for(size_t i=0;i<r->elements;++i)before.emplace_back(r->element[i]->str);freeReplyObject(r);
+      |     ^~~
+/home/whn/ModelGate/tests/test_quota_redis.cpp:61:78: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the ‘for’
+   61 |     for(size_t i=0;i<r->elements;++i)before.emplace_back(r->element[i]->str);freeReplyObject(r);
+      |                                                                              ^~~~~~~~~~~~~~~
+/home/whn/ModelGate/tests/test_quota_redis.cpp:65:5: warning: this ‘for’ clause does not guard... [-Wmisleading-indentation]
+   65 |     for(size_t i=0;i<r->elements;++i)after.emplace_back(r->element[i]->str);freeReplyObject(r);
+      |     ^~~
+/home/whn/ModelGate/tests/test_quota_redis.cpp:65:77: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the ‘for’
+   65 |     for(size_t i=0;i<r->elements;++i)after.emplace_back(r->element[i]->str);freeReplyObject(r);
+      |                                                                             ^~~~~~~~~~~~~~~
+[ 81%] Built target test_persistence
+[ 83%] Linking CXX executable test_wal
+[ 85%] Built target test_wal
+[ 87%] Linking CXX executable test_deadlines
+[ 89%] Built target test_deadlines
+[ 91%] Linking CXX executable test_redis_pool
+[ 93%] Built target test_redis_pool
+[ 95%] Linking CXX executable test_wal_commit_crash
+[ 97%] Built target test_wal_commit_crash
+[100%] Linking CXX executable test_quota_redis
+[100%] Built target test_quota_redis

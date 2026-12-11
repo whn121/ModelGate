@@ -40,9 +40,9 @@ python3 scripts/demo_modelgate.py
 
 启用 `redis.enabled`，多实例使用相同 host/port/db/prefix。Redis 建议只监听内网并启用 ACL/认证。
 
-客户端目前是明文 TCP，不内置 TLS。Redis 不可用时请求默认失败，不自动退化为无限制本地配额。
+客户端目前是明文 TCP，不内置 TLS。Redis hostname 在构造时解析一次，运行中重连复用数字地址，DNS 改变需重启。Redis 不可用时请求默认失败，不自动退化为无限制本地配额。
 
-固定 Lua 脚本在 `TrafficController.cpp` 内嵌，不需要手工加载；ACL 需要 EVAL、TIME、GET/SET/DEL、PEXPIRE、HGET/HDEL/HINCRBY、ZADD/ZREM/ZCARD/ZSCORE/ZREMRANGEBYSCORE 和 SELECT。
+固定 Lua 脚本在 `TrafficController.cpp` 内嵌，不需要手工加载；ACL 需要 EVAL、TIME、GET/SET/DEL、PEXPIRE、HGET/HDEL/HINCRBY、ZADD/ZREM/ZCARD/ZSCORE/ZREMRANGEBYSCORE、TYPE、HMGET、HSET、ZCOUNT、PERSIST 和 SELECT；准确 ACL 见 `deploy/redis-acl.example`。
 
 ## MySQL
 
@@ -103,3 +103,20 @@ ctest --test-dir build --output-on-failure
 ```
 
 需要 Redis/MySQL 的测试会启动真实本地服务；具体见 [TESTING.md](TESTING.md)。
+
+## 本轮算法与升级配置
+
+| 字段 | 默认值 / 范围 | 语义 |
+|---|---|---|
+| traffic.rpm_burst | 1 / 1..1000000 | 每个启用 RPM scope 的桶容量=min(rpm,rpm_burst)，连续 refill rpm/60 秒 |
+| traffic.receive_timeout_ms | 10000 / 100..3600000ms | 从 accept 起接收一个完整请求的总时限，滴流不刷新 |
+| traffic.request_timeout_ms | 60000 / 1..3600000ms | 从首字节起计算，贯穿排队/Redis/curl/正常发送；小错误额外固定 100ms 发送宽限 |
+| listen.control_timeout_ms | 1000 / 10..60000ms | 控制面排队时限，不是 MySQL 事务执行时限 |
+
+TPM 桶容量=tpm、refill=tpm/60秒；单位固定为每 token=60000 credit，避免浮点累计。退款先 refill 再 capped，超额允许负债，TTL 至少覆盖恢复到满的时间；极端超出安全整数范围置 fault 且不自动清空。默认不启用 TPM；启用后必须声明 modelgate_token_budget。
+
+此版本使用 `:bucket`，旧版本使用 `:counts`。需要所有共享同 prefix 的实例停机统一升级并等旧租约过期（最长 60s），确认旧进程不再运行后启新版本；不混跑，也不自动删除用户 Redis 数据。新桶首用为满，新算法不是旧窗口额度的无缝迁移。可选择新 prefix 明确开启新配额周期，不能在生产以改 prefix 绕过预算。
+
+配置按完整 Dynamic JSON 限制 2MiB，验证阶段额外留约 4KiB envelope 余量；超限写返回 400、版本不推进。已有超大快照须在升级前通过原控制面缩小/回滚，不能静默裁剪。JSON 快照为权威，实体表仅投影；直接改投影不会改变运行配置。
+
+Redis Cluster hash tag 仅保证脚本 key 同 slot；当前不支持 MOVED/ASK、Sentinel 自动发现或 Redis/MySQL TLS。Redis 数据丢失/主从切换可能重置桶或丢租约，不提供强一致计费与远端 fencing。

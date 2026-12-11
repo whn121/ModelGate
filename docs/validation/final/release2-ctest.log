@@ -1,0 +1,246 @@
+COMMAND ["ctest", "--test-dir", "/tmp/modelgate-delivery-release2", "-V", "-j2"]
+UTC 2026-12-11T11:24:32.592367+00:00
+Internal ctest changing into directory: /tmp/modelgate-delivery-release2
+UpdateCTestConfiguration  from :/tmp/modelgate-delivery-release2/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/tmp/modelgate-delivery-release2/DartConfiguration.tcl
+Test project /tmp/modelgate-delivery-release2
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 1
+      Start  1: http_parser
+
+1: Test command: /tmp/modelgate-delivery-release2/test_http_parser
+1: Working Directory: /tmp/modelgate-delivery-release2
+1: Test timeout computed to be: 10000000
+test 2
+      Start  2: router
+
+2: Test command: /tmp/modelgate-delivery-release2/test_router
+2: Working Directory: /tmp/modelgate-delivery-release2
+2: Test timeout computed to be: 10000000
+ 1/17 Test  #1: http_parser ......................   Passed    0.00 sec
+test 3
+      Start  3: config
+
+3: Test command: /tmp/modelgate-delivery-release2/test_config
+3: Working Directory: /tmp/modelgate-delivery-release2
+3: Test timeout computed to be: 10000000
+ 2/17 Test  #2: router ...........................   Passed    0.01 sec
+test 4
+      Start  4: traffic
+
+4: Test command: /tmp/modelgate-delivery-release2/test_traffic
+4: Working Directory: /tmp/modelgate-delivery-release2
+4: Test timeout computed to be: 10000000
+ 3/17 Test  #3: config ...........................   Passed    0.01 sec
+test 5
+      Start  5: quota_regression
+
+5: Test command: /tmp/modelgate-delivery-release2/test_quota_regression
+5: Working Directory: /tmp/modelgate-delivery-release2
+5: Test timeout computed to be: 10000000
+5: integer refill/minute boundary/clock rollback/refund/debt/expiry/32-way duplicate/neutral probe: PASS
+ 4/17 Test  #5: quota_regression .................   Passed    0.42 sec
+test 6
+      Start  6: persistence_queue
+
+6: Test command: /tmp/modelgate-delivery-release2/test_persistence
+6: Working Directory: /tmp/modelgate-delivery-release2
+6: Test timeout computed to be: 10000000
+ 5/17 Test  #6: persistence_queue ................   Passed    0.11 sec
+test 7
+      Start  7: wal_format
+
+7: Test command: /tmp/modelgate-delivery-release2/test_wal
+7: Working Directory: /tmp/modelgate-delivery-release2
+7: Test timeout computed to be: 10000000
+ 6/17 Test  #7: wal_format .......................   Passed    0.27 sec
+test 8
+      Start  8: deadlines
+
+8: Test command: /tmp/modelgate-delivery-release2/test_deadlines
+8: Working Directory: /tmp/modelgate-delivery-release2
+8: Test timeout computed to be: 10000000
+ 7/17 Test  #8: deadlines ........................   Passed    0.05 sec
+test 9
+      Start  9: integration_round2
+
+9: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-delivery-release2/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_round2.py"
+9: Working Directory: /tmp/modelgate-delivery-release2
+9: Test timeout computed to be: 180
+ 8/17 Test  #4: traffic ..........................   Passed    1.31 sec
+test 10
+      Start 10: integration_final
+
+10: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-delivery-release2/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_final.py"
+10: Working Directory: /tmp/modelgate-delivery-release2
+10: Test timeout computed to be: 180
+9: Socket-source failure quarantine, forged XFF ignored, valid keys usable on attacked source: PASS
+9: Saturated data workers: queued tasks expire/close promptly, no upstream calls; control pool stays live: PASS
+10: REAL Redis atomic rejection/duplicate/refund/debt TTL/expired refund/key type/deadline recovery: PASS
+10: Redis paused: request deadline=120ms elapsed_ms=123.507 status=504, zero upstream calls: PASS
+9: MySQL control-plane lock does not occupy data workers: PASS
+10: Absolute receive timeout silent elapsed_ms=256.339: PASS
+10: Absolute receive timeout header elapsed_ms=255.958: PASS
+10: Absolute receive timeout body elapsed_ms=256.855: PASS
+10: SSE flood slow reader: 300ms request deadline overrides 5000ms per-write wait: PASS
+10: HTTP-date Retry-After: one header, no unsafe fallback retry: PASS
+9: All control workers blocked in MySQL: queued control task expires, data request still succeeds: PASS
+9: CONFIG_PROPAGATION_MS {"count": 8, "values": [125.40499400347471, 93.73010299168527, 105.67650700977538, 88.1183910096297, 139.5623309945222, 78.82144999166485, 94.67238700017333, 94.36518700385932], "max": 139.5623309945222}
+10: 2MiB accumulated config cap: rejected version unchanged; restart+rollback projections; request_id log/audit linkage: PASS
+9: B-only MySQL account outage: stale old snapshot survives; A publishes; B unlock reconnects/converges: PASS
+9: REAL WAL: confirmed fdatasync -> MySQL down -> SIGKILL -> scan/replay -> one audit and usage row -> restart idempotency: PASS
+9: MySQL recovery: stale flag clears and second instance converges to later config: PASS
+9: POOL_EXHAUSTION {"redis_errors_total":0,"redis_operation_p50_seconds":0.000112,"redis_operation_p95_seconds":0.000112,"redis_operation_p99_seconds":0.000112,"redis_operation_seconds_sum":0.276083,"redis_operations_total":2,"redis_pool_capacity":1,"redis_pool_in_use":0,"redis_pool_timeouts_total":1,"redis_pool_wait_p50_seconds":0.0,"redis_pool_wait_p95_seconds":0.0,"redis_pool_wait_p99_seconds":0.0,"redis_pool_wait_seconds_sum":0.020113,"redis_reconnects_total":1}
+9: LEASE_RENEWAL {"active_leases":128,"algorithm":"token_bucket","concurrency_limited_total":0,"distributed":true,"lease_release_failed_total":0,"lease_renew_failed_total":0,"lease_renew_skipped_total":0,"quota_state_errors_total":0,"redis_errors_total":0,"redis_operation_p50_seconds":0.000414,"redis_operation_p95_seconds":0.000821,"redis_operation_p99_seconds":0.0024,"redis_operation_seconds_sum":0.1846,"redis_operations_total":4864,"redis_pool_capacity":4,"redis_pool_in_use":0,"redis_pool_timeouts_total":0,"redis_pool_wait_p50_seconds":0.0,"redis_pool_wait_p95_seconds":0.0,"redis_pool_wait_p99_seconds":0.0,"redis_pool_wait_seconds_sum":1e-06,"redis_reconnects_total":1,"rpm_burst":1,"rpm_limited_total":0,"tpm_limited_total":0}
+9: RENEW_RELEASE_RACE {"active_leases":0,"algorithm":"token_bucket","concurrency_limited_total":0,"distributed":true,"lease_release_failed_total":0,"lease_renew_failed_total":0,"lease_renew_skipped_total":7,"quota_state_errors_total":0,"redis_errors_total":0,"redis_operation_p50_seconds":0.000383,"redis_operation_p95_seconds":0.000796,"redis_operation_p99_seconds":0.002348,"redis_operation_seconds_sum":0.2259,"redis_operations_total":5078,"redis_pool_capacity":4,"redis_pool_in_use":0,"redis_pool_timeouts_total":0,"redis_pool_wait_p50_seconds":0.0,"redis_pool_wait_p95_seconds":0.000371,"redis_pool_wait_p99_seconds":0.001376,"redis_pool_wait_seconds_sum":0.034272,"redis_reconnects_total":4,"rpm_burst":1,"rpm_limited_total":0,"tpm_limited_total":0}
+9: Real Redis pool exhaustion, renewal/release contention and old leases: PASS
+9: REAL COMMIT-before-checkpoint crash: exit at rename boundary, replay duplicate, one audit/usage row, segment reclaimed: PASS
+ 9/17 Test  #9: integration_round2 ...............   Passed   41.87 sec
+test 11
+      Start 11: integration_stream
+
+11: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-delivery-release2/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_stream.py"
+11: Working Directory: /tmp/modelgate-delivery-release2
+11: Test timeout computed to be: 10000000
+11: normal_stream: PASS first_chunk=0.002s
+11: client_disconnect: PASS gateway healthy
+11: non_2xx_stream: PASS 500
+11: midstream_failure: PASS partial+error, no fake DONE
+11: long_stream: PASS first_chunk=0.002s chunks=20
+10/17 Test #11: integration_stream ...............   Passed    1.50 sec
+test 12
+      Start 12: integration_quota
+
+12: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-delivery-release2/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_quota.py"
+12: Working Directory: /tmp/modelgate-delivery-release2
+12: Test timeout computed to be: 10000000
+12: tpm_limit: PASS 429 + metric
+12: concurrency_limit: PASS 429
+12: concurrency_release: PASS next request 200
+11/17 Test #12: integration_quota ................   Passed    1.78 sec
+test 13
+      Start 13: integration_failover
+
+13: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-delivery-release2/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_failover.py"
+13: Working Directory: /tmp/modelgate-delivery-release2
+13: Test timeout computed to be: 10000000
+13: http_500_failover: PASS -> good-1
+13: http_500_stream_failover: PASS
+13: http_502_failover: PASS -> good-502
+13: http_503_failover: PASS -> good-503
+13: http_504_failover: PASS -> good-504
+13: all_429_preserved: PASS -> 429
+12/17 Test #13: integration_failover .............   Passed    1.48 sec
+test 14
+      Start 14: integration_bind
+
+14: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-delivery-release2/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_bind.py"
+14: Working Directory: /tmp/modelgate-delivery-release2
+14: Test timeout computed to be: 10000000
+14: bind_localhost: PASS loopback health
+14: bind_invalid: PASS fail-closed, exit 1
+13/17 Test #14: integration_bind .................   Passed    0.28 sec
+test 15
+      Start 15: integration_cli
+
+15: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-delivery-release2/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_cli.py"
+15: Working Directory: /tmp/modelgate-delivery-release2
+15: Test timeout computed to be: 10000000
+15: cli_validation: PASS
+14/17 Test #15: integration_cli ..................   Passed    0.04 sec
+test 16
+      Start 16: integration_faults
+
+16: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-delivery-release2/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_faults.py"
+16: Working Directory: /tmp/modelgate-delivery-release2
+16: Test timeout computed to be: 60
+16: ----------------------------------------
+16: Exception occurred during processing of request from ('127.0.0.1', 60312)
+16: Traceback (most recent call last):
+16:   File "/usr/lib/python3.12/socketserver.py", line 692, in process_request_thread
+16:     self.finish_request(request, client_address)
+16:   File "/usr/lib/python3.12/socketserver.py", line 362, in finish_request
+16:     self.RequestHandlerClass(request, client_address, self)
+16:   File "/usr/lib/python3.12/socketserver.py", line 761, in __init__
+16:     self.handle()
+16:   File "/usr/lib/python3.12/http/server.py", line 438, in handle
+16:     self.handle_one_request()
+16:   File "/usr/lib/python3.12/http/server.py", line 404, in handle_one_request
+16:     self.raw_requestline = self.rfile.readline(65537)
+16:                            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+16:   File "/usr/lib/python3.12/socket.py", line 707, in readinto
+16:     return self._sock.recv_into(b)
+16:            ^^^^^^^^^^^^^^^^^^^^^^^
+16: ConnectionResetError: [Errno 104] Connection reset by peer
+16: ----------------------------------------
+16: ----------------------------------------
+16: Exception occurred during processing of request from ('127.0.0.1', 60316)
+16: Traceback (most recent call last):
+16:   File "/usr/lib/python3.12/socketserver.py", line 692, in process_request_thread
+16:     self.finish_request(request, client_address)
+16:   File "/usr/lib/python3.12/socketserver.py", line 362, in finish_request
+16:     self.RequestHandlerClass(request, client_address, self)
+16:   File "/usr/lib/python3.12/socketserver.py", line 761, in __init__
+16:     self.handle()
+16:   File "/usr/lib/python3.12/http/server.py", line 438, in handle
+16:     self.handle_one_request()
+16:   File "/usr/lib/python3.12/http/server.py", line 404, in handle_one_request
+16:     self.raw_requestline = self.rfile.readline(65537)
+16:                            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+16:   File "/usr/lib/python3.12/socket.py", line 707, in readinto
+16:     return self._sock.recv_into(b)
+16:            ^^^^^^^^^^^^^^^^^^^^^^^
+16: ConnectionResetError: [Errno 104] Connection reset by peer
+16: ----------------------------------------
+16: response cap, timeout, 429 Retry-After, 500 sanitization; no unsafe POST retry: PASS
+16: actual Connection: close, pipelining isolation, malformed/duplicate header rejection: PASS
+16: silent-upstream client FIN cancellation latency_sec=1.019 PASS
+16: slow-client 64MB flood: RSS_delta_KiB=144 pending_peak_bytes=32099 configured_cap=32768 PASS
+16: SSE worker isolation, bounded queue, fast rejection + queue deadline: PASS
+16: MEASURED {"concurrency": 4, "duration_sec": 0.1724, "inference": "local Python mock, not real model", "p50_ms": 3.162378998240456, "p95_ms": 5.298658012179658, "p99_ms": 9.7329179989174, "qps": 1160.34, "requests": 200, "send_pending_peak_bytes": 32099, "slow_client_peak_rss_delta_KiB": 144}
+16: shutdown cancellation latency_sec=1.016 PASS
+15/17 Test #16: integration_faults ...............   Passed    7.36 sec
+test 17
+      Start 17: integration_governance
+
+17: Test command: /usr/bin/cmake "-E" "env" "MODELGATE_BIN=/tmp/modelgate-delivery-release2/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_governance.py"
+17: Working Directory: /tmp/modelgate-delivery-release2
+17: Test timeout computed to be: 180
+10: REAL Redis TIME minute boundary: 20 requests / 200ms pause, admitted=1 rejected=19 with RPM=100 burst=1: PASS
+16/17 Test #10: integration_final ................   Passed   87.67 sec
+17: REAL Redis two-process shared RPM; invalid JSON/auth does not charge: PASS
+17: REAL Redis Agent + Model RPM and Agent override RPM: PASS
+17: REAL Redis two-process shared TPM + atomic rollback + usage settlement: PASS
+17: REAL Redis shared concurrency + disconnect release: PASS
+17: REAL Redis killed gateway lease TTL reclaim: PASS
+17: REAL Redis simultaneous two-process contention: 2 admitted / 10 limited PASS
+17: Immutable snapshot: existing SSE completes after model disable; new request rejected: PASS
+17: Agent auth/rotation/expiry/permission; management versioning + rollback + DB propagation: PASS
+17: REAL MySQL audit/usage/idempotency/pagination/cancel state: PASS
+17: REAL Redis outage fail-closed + reconnection: PASS
+17: REAL MySQL outage isolation + reconnect + writes recover: PASS
+17: REAL MySQL restart persistence and shutdown drain: PASS
+17: MEASURED_PERSISTENCE {"plain": {"requests": 200, "concurrency": 4, "duration_sec": 0.11078505599289201, "qps": 1805.2976388154016, "p50_ms": 1.689183001872152, "p95_ms": 4.387485998449847, "p99_ms": 8.675581004354171}, "redis_mysql_enabled": {"requests": 200, "concurrency": 4, "duration_sec": 0.11075129399250727, "qps": 1805.8479751354485, "p50_ms": 2.075096999760717, "p95_ms": 3.3728980051819235, "p99_ms": 3.657762994407676}}
+17: MEASURED_SSE {"requests": 16, "concurrency": 8, "chunks_per_request": 20, "chunk_interval_ms": 80, "duration_sec": 3.268672296006116}
+17: REAL Redis direct atomic lease invariants: PASS
+17: REAL MySQL duplicate delivery, transactional failure + retry exhaustion + recovery; bounded queue/drop + drain: PASS
+17/17 Test #17: integration_governance ...........   Passed   38.17 sec
+
+100% tests passed, 0 tests failed out of 17
+
+Label Time Summary:
+faults           =   7.36 sec*proc (1 test)
+final            =  87.67 sec*proc (1 test)
+load             =   7.36 sec*proc (1 test)
+multi_process    =  38.17 sec*proc (1 test)
+mysql            = 167.71 sec*proc (3 tests)
+redis            = 167.71 sec*proc (3 tests)
+round2           =  41.87 sec*proc (1 test)
+wal              =  41.87 sec*proc (1 test)
+
+Total Test time (real) =  93.35 sec

@@ -77,3 +77,13 @@ python3 scripts/demo_modelgate.py
 - CTest 通过不等于生产容量验证。
 - Mock/短测不能替代真实模型、多机网络和依赖故障验收。
 - Redis/MySQL 不可用时，相关集成测试失败是预期结果，不应伪造通过。
+
+## 最终回归补充
+
+`quota_regression` 使用链接时包装 UnixMillis 的测试时钟，检查边界、回拨、退款、欠账、并发重复 ID 和中性半开探测。应用代码没有测试时钟开关。
+
+`integration_final` 启动真实临时 Redis/MySQL，调用 test_quota_redis 验证 Lua/池截止，检查 socket 可见超时、滴流头/body、慢读 SSE、Retry-After 日期单头、累积配置上限/重启/回滚、日志审计关联，并等待真实 Redis TIME 跨自然分钟。该测试最长等待接近 60 秒，有 180 秒总超时；推理故障使用明确 Mock。
+
+原有 integration_governance 为原 RPM 计数断言显式配置 rpm_burst=1000，保留全部旧断言；默认 burst=1 的连续速率由新增用例验证。
+
+真实可见演示：`python3 -B scripts/demo_real_model.py --with-databases`，环境要求见 DEMO.md。最后一轮命令、环境、原始失败和 sanitizer 结果见 FINAL_VALIDATION.md，不能只引用历史 15/15。

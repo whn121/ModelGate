@@ -1,0 +1,33 @@
+$ git rev-parse HEAD
+6446d20205183434f3c8d725bece49dbe63a4efc
+$ git branch --show-current
+main
+$ git rev-list --left-right --count HEAD...origin/main
+0	0
+$ git log -8 --oneline
+6446d20 docs: simplify project documentation
+8256d83 fix: validate WAL directory permissions and preserve rejected task callbacks
+8977cb1 docs: deliver round-two validation, Redis comparisons and one-hour recovery evidence
+092e2c5 db: preserve millisecond precision for configuration propagation timestamps
+3a06bff feat: bound Redis concurrency, expire queued work and recover audits from WAL
+26c7aff docs: record archive rebuild verification and complete delivery inventory
+a605924 feat: implement governed request lifecycle, distributed quotas and persistent management
+63137ae refactor: remove unused legacy APIs and counters
+$ git diff --summary
+$ git ls-files -s *.py
+100755 65408515644a12eea1aa129d05443d9a0428f760 0	scripts/bench_modelgate.py
+100755 9add331ce30e1a59ae70b5bbf3358b76181cb251 0	scripts/demo_modelgate.py
+100644 3a6fa44a47d1460fe5a4220868d23bd0ff3945b9 0	scripts/echo_upstream.py
+100644 ef83afdd0cf171846273fa3c2d6ef61ec2ac3fc3 0	scripts/package.py
+100644 367d44c7b7e68eef417cfdda311cf419f9ccc705 0	tests/benchmark_redis.py
+100755 cff2596fde6c2a9c4debd5878fc5ac043ae7e4ab 0	tests/integration_bind.py
+100755 f746c476f89bd37686a595bde42c5c3e0b043639 0	tests/integration_cli.py
+100755 3467d07b264437bf6c942806d774370d4c011111 0	tests/integration_failover.py
+100644 6a0369c725b6d371b001cd6769bb72e9fd6f1985 0	tests/integration_faults.py
+100644 dd8c3bbb3dda7d9a9e5d991de3a717cb31561fd2 0	tests/integration_governance.py
+100755 3d767faa1403bd628ec0af9bc415f6906f9ae872 0	tests/integration_quota.py
+100644 b29efb97d45a652083eee7a9597abc092196afaa 0	tests/integration_round2.py
+100755 e65b125123cb7a41a8fa3cdf0cbee18cf9a37b07 0	tests/integration_stream.py
+100644 28311018b00b4f0b46ba52599f4931908a0b74d6 0	tests/real_model.py
+100644 0b49983869fdbd1db302ebff223afb4ca5946ca6 0	tests/soak.py
+100644 271ee3ec5488466caa150f49d7f00e9bf730f417 0	tests/support.py

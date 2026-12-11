@@ -1,0 +1,357 @@
+Start testing: Dec 11 17:25 CST
+----------------------------------------------------------
+1/15 Testing: http_parser
+1/15 Test: http_parser
+Command: "/tmp/modelgate-final-audit-tsan/test_http_parser"
+Directory: /tmp/modelgate-final-audit-tsan
+"http_parser" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+FATAL: ThreadSanitizer: unexpected memory mapping 0x5a845d275000-0x5a845d279000
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Failed.
+"http_parser" end time: Dec 11 17:25 CST
+"http_parser" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/15 Testing: router
+2/15 Test: router
+Command: "/tmp/modelgate-final-audit-tsan/test_router"
+Directory: /tmp/modelgate-final-audit-tsan
+"router" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+FATAL: ThreadSanitizer: unexpected memory mapping 0x749b6a572000-0x749b6aa00000
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Failed.
+"router" end time: Dec 11 17:25 CST
+"router" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/15 Testing: config
+3/15 Test: config
+Command: "/tmp/modelgate-final-audit-tsan/test_config"
+Directory: /tmp/modelgate-final-audit-tsan
+"config" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+FATAL: ThreadSanitizer: unexpected memory mapping 0x5f42c2747000-0x5f42c274b000
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Failed.
+"config" end time: Dec 11 17:25 CST
+"config" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/15 Testing: traffic
+4/15 Test: traffic
+Command: "/tmp/modelgate-final-audit-tsan/test_traffic"
+Directory: /tmp/modelgate-final-audit-tsan
+"traffic" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+FATAL: ThreadSanitizer: unexpected memory mapping 0x74f29c772000-0x74f29cc00000
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Failed.
+"traffic" end time: Dec 11 17:25 CST
+"traffic" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/15 Testing: wal_format
+6/15 Test: wal_format
+Command: "/tmp/modelgate-final-audit-tsan/test_wal"
+Directory: /tmp/modelgate-final-audit-tsan
+"wal_format" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Failed.
+"wal_format" end time: Dec 11 17:25 CST
+"wal_format" time elapsed: 00:00:00
+----------------------------------------------------------
+
+7/15 Testing: deadlines
+7/15 Test: deadlines
+Command: "/tmp/modelgate-final-audit-tsan/test_deadlines"
+Directory: /tmp/modelgate-final-audit-tsan
+"deadlines" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+FATAL: ThreadSanitizer: unexpected memory mapping 0x5c1b59c22000-0x5c1b59c26000
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Failed.
+"deadlines" end time: Dec 11 17:25 CST
+"deadlines" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/15 Testing: persistence_queue
+5/15 Test: persistence_queue
+Command: "/tmp/modelgate-final-audit-tsan/test_persistence"
+Directory: /tmp/modelgate-final-audit-tsan
+"persistence_queue" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.23 sec
+----------------------------------------------------------
+Test Passed.
+"persistence_queue" end time: Dec 11 17:25 CST
+"persistence_queue" time elapsed: 00:00:00
+----------------------------------------------------------
+
+9/15 Testing: integration_stream
+9/15 Test: integration_stream
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-tsan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_stream.py"
+Directory: /tmp/modelgate-final-audit-tsan
+"integration_stream" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_stream.py", line 208, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_stream.py", line 126, in main
+    gate = start_gate(gate_port, echo_port, tmp)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/integration_stream.py", line 82, in start_gate
+    wait_health(port)
+  File "/home/whn/ModelGate/tests/integration_stream.py", line 57, in wait_health
+    raise RuntimeError("modelgate health did not become ready")
+RuntimeError: modelgate health did not become ready
+<end of output>
+Test time =   5.18 sec
+----------------------------------------------------------
+Test Failed.
+"integration_stream" end time: Dec 11 17:25 CST
+"integration_stream" time elapsed: 00:00:05
+----------------------------------------------------------
+
+10/15 Testing: integration_quota
+10/15 Test: integration_quota
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-tsan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_quota.py"
+Directory: /tmp/modelgate-final-audit-tsan
+"integration_quota" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_quota.py", line 163, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_quota.py", line 110, in main
+    gate = start_gate(gate_port, echo_port, tmp, tpm=1)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/integration_quota.py", line 78, in start_gate
+    wait_health(port)
+  File "/home/whn/ModelGate/tests/integration_quota.py", line 53, in wait_health
+    raise RuntimeError("health not ready")
+RuntimeError: health not ready
+<end of output>
+Test time =   5.17 sec
+----------------------------------------------------------
+Test Failed.
+"integration_quota" end time: Dec 11 17:25 CST
+"integration_quota" time elapsed: 00:00:05
+----------------------------------------------------------
+
+11/15 Testing: integration_failover
+11/15 Test: integration_failover
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-tsan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_failover.py"
+Directory: /tmp/modelgate-final-audit-tsan
+"integration_failover" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_failover.py", line 158, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_failover.py", line 113, in main
+    gate = start_gate(gate_port, [upstream("bad-1", bad_port),
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/integration_failover.py", line 71, in start_gate
+    wait_health(port)
+  File "/home/whn/ModelGate/tests/integration_failover.py", line 53, in wait_health
+    raise RuntimeError("gate health not ready")
+RuntimeError: gate health not ready
+<end of output>
+Test time =   5.28 sec
+----------------------------------------------------------
+Test Failed.
+"integration_failover" end time: Dec 11 17:25 CST
+"integration_failover" time elapsed: 00:00:05
+----------------------------------------------------------
+
+12/15 Testing: integration_bind
+12/15 Test: integration_bind
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-tsan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_bind.py"
+Directory: /tmp/modelgate-final-audit-tsan
+"integration_bind" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_bind.py", line 95, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_bind.py", line 67, in main
+    wait_health(port)
+  File "/home/whn/ModelGate/tests/integration_bind.py", line 41, in wait_health
+    raise RuntimeError("health not ready")
+RuntimeError: health not ready
+<end of output>
+Test time =   5.38 sec
+----------------------------------------------------------
+Test Failed.
+"integration_bind" end time: Dec 11 17:25 CST
+"integration_bind" time elapsed: 00:00:05
+----------------------------------------------------------
+
+13/15 Testing: integration_cli
+13/15 Test: integration_cli
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-tsan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_cli.py"
+Directory: /tmp/modelgate-final-audit-tsan
+"integration_cli" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_cli.py", line 34, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_cli.py", line 27, in main
+    assert "INVALID_THREAD_COUNT" in bad_io.stderr, bad_io.stderr
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: FATAL: ThreadSanitizer: unexpected memory mapping 0x78635bb72000-0x78635c000000
+
+<end of output>
+Test time =   0.23 sec
+----------------------------------------------------------
+Test Failed.
+"integration_cli" end time: Dec 11 17:25 CST
+"integration_cli" time elapsed: 00:00:00
+----------------------------------------------------------
+
+8/15 Testing: integration_round2
+8/15 Test: integration_round2
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-tsan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_round2.py"
+Directory: /tmp/modelgate-final-audit-tsan
+"integration_round2" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+Failed gateway gate-a exit_code -11
+
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_round2.py", line 160, in <module>
+    if __name__=='__main__':main()
+                            ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_round2.py", line 23, in main
+    gate,a=proc.gate(cfg,'gate-a')
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/support.py", line 92, in gate
+    eventually(lambda: call(addr, '/healthz', 'GET')[0] == 200, timeout=8)
+  File "/home/whn/ModelGate/tests/support.py", line 36, in eventually
+    raise AssertionError(f'condition did not become true: {last}')
+AssertionError: condition did not become true: [Errno 111] Connection refused
+<end of output>
+Test time =  28.12 sec
+----------------------------------------------------------
+Test Failed.
+"integration_round2" end time: Dec 11 17:25 CST
+"integration_round2" time elapsed: 00:00:28
+----------------------------------------------------------
+
+14/15 Testing: integration_faults
+14/15 Test: integration_faults
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-tsan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_faults.py"
+Directory: /tmp/modelgate-final-audit-tsan
+"integration_faults" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 44232)
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/socketserver.py", line 692, in process_request_thread
+    self.finish_request(request, client_address)
+  File "/usr/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/usr/lib/python3.12/socketserver.py", line 761, in __init__
+    self.handle()
+  File "/usr/lib/python3.12/http/server.py", line 438, in handle
+    self.handle_one_request()
+  File "/usr/lib/python3.12/http/server.py", line 404, in handle_one_request
+    self.raw_requestline = self.rfile.readline(65537)
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/socket.py", line 707, in readinto
+    return self._sock.recv_into(b)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+ConnectionResetError: [Errno 104] Connection reset by peer
+----------------------------------------
+response cap, timeout, 429 Retry-After, 500 sanitization; no unsafe POST retry: PASS
+actual Connection: close, pipelining isolation, malformed/duplicate header rejection: PASS
+silent-upstream client FIN cancellation latency_sec=1.006 PASS
+slow-client 64MB flood: RSS_delta_KiB=4696 pending_peak_bytes=24832 configured_cap=32768 PASS
+SSE worker isolation, bounded queue, fast rejection + queue deadline: PASS
+MEASURED {"concurrency": 4, "duration_sec": 0.2449, "inference": "local Python mock, not real model", "p50_ms": 4.362897001556121, "p95_ms": 8.356959006050602, "p99_ms": 14.326404998428188, "qps": 816.62, "requests": 200, "send_pending_peak_bytes": 24832, "slow_client_peak_rss_delta_KiB": 4696}
+shutdown cancellation latency_sec=1.017 PASS
+<end of output>
+Test time =   7.64 sec
+----------------------------------------------------------
+Test Passed.
+"integration_faults" end time: Dec 11 17:25 CST
+"integration_faults" time elapsed: 00:00:07
+----------------------------------------------------------
+
+15/15 Testing: integration_governance
+15/15 Test: integration_governance
+Command: "/usr/bin/cmake" "-E" "env" "MODELGATE_BIN=/tmp/modelgate-final-audit-tsan/modelgate" "/usr/bin/python3" "/home/whn/ModelGate/tests/integration_governance.py"
+Directory: /tmp/modelgate-final-audit-tsan
+"integration_governance" start time: Dec 11 17:25 CST
+Output:
+----------------------------------------------------------
+Failed gateway gate1 exit_code 66
+FATAL: ThreadSanitizer: unexpected memory mapping 0x5b3d29d1a000-0x5b3d29d26000
+
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/tests/integration_governance.py", line 238, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "/home/whn/ModelGate/tests/integration_governance.py", line 26, in main
+    gate1, p1 = proc.gate(cfg, 'gate1')
+                ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/whn/ModelGate/tests/support.py", line 92, in gate
+    eventually(lambda: call(addr, '/healthz', 'GET')[0] == 200, timeout=8)
+  File "/home/whn/ModelGate/tests/support.py", line 36, in eventually
+    raise AssertionError(f'condition did not become true: {last}')
+AssertionError: condition did not become true: [Errno 111] Connection refused
+<end of output>
+Test time =  23.65 sec
+----------------------------------------------------------
+Test Failed.
+"integration_governance" end time: Dec 11 17:26 CST
+"integration_governance" time elapsed: 00:00:23
+----------------------------------------------------------
+
+End testing: Dec 11 17:26 CST
+
+faults =   7.64 sec*proc
+
+load =   7.64 sec*proc
+
+multi_process =  23.65 sec*proc
+
+mysql =  51.77 sec*proc
+
+redis =  51.77 sec*proc
+
+round2 =  28.12 sec*proc
+
+wal =  28.12 sec*proc
+

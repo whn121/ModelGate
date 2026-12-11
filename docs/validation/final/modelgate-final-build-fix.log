@@ -1,0 +1,35 @@
+[  2%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/AuditWal.cpp.o
+[  4%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/ModelGateService.cpp.o
+[  6%] Building CXX object CMakeFiles/modelgate_core.dir/src/ModelGate/Persistence.cpp.o
+[  9%] Linking CXX static library libmodelgate_core.a
+[ 54%] Built target modelgate_core
+[ 59%] Building CXX object CMakeFiles/modelgate.dir/src/main.cpp.o
+[ 59%] Building CXX object CMakeFiles/test_http_parser.dir/tests/test_http_parser.cpp.o
+[ 61%] Linking CXX executable test_http_parser
+[ 61%] Built target test_http_parser
+[ 63%] Building CXX object CMakeFiles/test_router.dir/tests/test_router.cpp.o
+[ 65%] Linking CXX executable modelgate
+[ 65%] Built target modelgate
+[ 68%] Building CXX object CMakeFiles/test_config.dir/tests/test_config.cpp.o
+[ 70%] Linking CXX executable test_router
+[ 70%] Built target test_router
+[ 72%] Building CXX object CMakeFiles/test_traffic.dir/tests/test_traffic.cpp.o
+[ 75%] Linking CXX executable test_config
+[ 75%] Built target test_config
+[ 77%] Building CXX object CMakeFiles/test_persistence.dir/tests/test_persistence.cpp.o
+[ 79%] Linking CXX executable test_traffic
+[ 79%] Built target test_traffic
+[ 81%] Building CXX object CMakeFiles/test_wal.dir/tests/test_wal.cpp.o
+[ 84%] Linking CXX executable test_persistence
+[ 84%] Built target test_persistence
+[ 86%] Building CXX object CMakeFiles/test_deadlines.dir/tests/test_deadlines.cpp.o
+[ 88%] Linking CXX executable test_wal
+[ 90%] Linking CXX executable test_deadlines
+[ 90%] Built target test_wal
+[ 93%] Building CXX object CMakeFiles/test_redis_pool.dir/tests/test_redis_pool.cpp.o
+[ 93%] Built target test_deadlines
+[ 95%] Building CXX object CMakeFiles/test_wal_commit_crash.dir/tests/test_wal_commit_crash.cpp.o
+[ 97%] Linking CXX executable test_wal_commit_crash
+[ 97%] Built target test_wal_commit_crash
+[100%] Linking CXX executable test_redis_pool
+[100%] Built target test_redis_pool

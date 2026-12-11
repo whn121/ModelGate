@@ -1,0 +1,9 @@
+update 0 status 201 bytes-before 700642
+update 1 status 201 bytes-before 1400752
+update 2 status 201 bytes-before 2100862
+update 3 status 201 bytes-before 2800972
+update 4 status 201 bytes-before 3501082
+update 5 status 201 bytes-before 4201192
+update 6 status 201 bytes-before 4901302
+BASELINE config bytes= 4901302
+BASELINE saved 7 legal small updates, restart exit= 1 error= [ModelGate] fatal: MYSQL_RESULT_TOO_LARGE

@@ -90,7 +90,7 @@ void UpstreamRegistry::MarkHealthy(const std::string &name, bool ok)
         if (e.config.name == name)
             e.healthy = ok;
 }
-void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_t epoch)
+void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_t epoch, bool neutral)
 {
     std::lock_guard<std::mutex> g(mutex_);
     for (auto &e : upstreams_)
@@ -100,6 +100,8 @@ void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_
                 return;
             if (e.half_active > 0)
                 --e.half_active;
+            if (neutral)
+                return;
             if (failed)
             {
                 if (++e.failures >= failure_limit_ || e.circuit == Entry::HALF_OPEN)

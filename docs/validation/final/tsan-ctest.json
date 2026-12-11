@@ -1,0 +1,15 @@
+{
+  "mode": "tsan",
+  "stage": "ctest",
+  "command": [
+    "ctest",
+    "--test-dir",
+    "/tmp/modelgate-delivery-tsan",
+    "-V",
+    "-j2"
+  ],
+  "utc": "2026-12-11T11:19:41.948199+00:00",
+  "elapsed_sec": 59.77301599900238,
+  "exit_code": 8,
+  "log": "docs/validation/final/tsan-ctest.log"
+}

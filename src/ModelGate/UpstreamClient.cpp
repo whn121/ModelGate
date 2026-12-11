@@ -40,7 +40,8 @@ bool Cancelled(Transfer *t)
 {
     if (!t->request)
         return false;
-    if (t->request->cancelled || (t->request->client_alive && !t->request->client_alive()))
+    if (t->request->cancelled || !t->request->LeaseAlive() ||
+        (t->request->client_alive && !t->request->client_alive()))
     {
         t->request->cancelled = true;
         return true;
@@ -137,8 +138,10 @@ std::size_t Header(char *p, size_t size, size_t count, void *user)
                 auto v = Trim(s.substr(at + 1));
                 if (name == "content-type")
                     t->type = v;
-                else if (name == "retry-after" && v.size() <= 64 &&
-                         v.find_first_not_of("0123456789") == std::string::npos)
+                else if (name == "retry-after" && !v.empty() && v.size() <= 64 &&
+                         v.find_first_of("\r\n") == std::string::npos &&
+                         (v.find_first_not_of("0123456789") == std::string::npos ||
+                          curl_getdate(v.c_str(), nullptr) >= 0))
                     t->retry_after = v;
             }
         }

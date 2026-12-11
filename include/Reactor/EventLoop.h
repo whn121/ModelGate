@@ -44,9 +44,9 @@ public:
     void assertInLoopThread () const; //断言当前线程是否为所属线程
 
     // 超时检测,减少一个线程的开销,每次io都记录时间在connection里
-    void setTimer(int interval_sec, std::function<void()> cb);
+    void setTimer(int interval_ms, std::function<void()> cb);
 
-private:
+  private:
     int efd_;                             // epoll实例
     std::vector<epoll_event> events_;     // 就绪事件数组
     std::unordered_map<int, Channel*> channels_;

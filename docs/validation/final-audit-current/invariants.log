@@ -1,0 +1,3 @@
+local_duplicate_acquire_accepted=1
+tracked_after_first_release=0 second_released=0
+cancel_report_as_current_execute=[{"circuit":"CLOSED","enabled":true,"failures":0,"half_open_active":0,"healthy":true,"model":"m","name":"one"}]

@@ -1,0 +1,32 @@
+{"event": "Independent llama.cpp services ready", "instances": 2, "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf"}
+{"event": "ModelGate independently started", "version": 1, "upstreams": [{"circuit": "CLOSED", "enabled": false, "failures": 0, "half_open_active": 0, "healthy": true, "model": "m", "name": "bootstrap-disabled"}]}
+{"event": "Registered real upstream", "name": "real-0", "version": 2}
+{"event": "Registered real upstream", "name": "real-1", "version": 3}
+{"event": "Logical model and Agent created; key generated without printing its value", "model": "m", "agent": "interview", "key_id": "44a9405e9bbb07b58c6c297834b2cca3af91c1f0287c62ce"}
+{"event": "Real JSON response", "request_id": "5db7ed9568f9c56f04b404fa3eb9e69145da2e23f6b1dda9", "upstream": "real-0", "usage": {"completion_tokens": 24, "prompt_tokens": 42, "total_tokens": 66, "prompt_tokens_details": {"cached_tokens": 0}}, "elapsed_ms": 493.4657480043825, "content": "An API gateway is a software component that manages and routes API requests to different services, ensuring that only authorized endpoints are accessed"}
+REAL SSE answer: llama-1.log tail:
+0.00.417.551 I srv    load_model: loading model '/home/whn/models/qwen2.5-0.5b-instruct-q4_k_m.gguf'
+0.03.011.845 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden
+0.09.268.573 I cmn          init: llama threadpool init, n_threads = 2
+0.09.646.491 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 2048, kv_unified = 'false'
+0.09.654.942 I srv  llama_server: model loaded
+0.09.654.964 I srv  llama_server: listening on http://127.0.0.1:55451
+0.27.325.973 I slot get_availabl: id  0 | task -1 | selected slot by LRU, t_last = -1
+0.27.326.043 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+llama-0.log tail:
+0.26.849.301 I slot get_availabl: id  0 | task -1 | selected slot by LRU, t_last = -1
+0.26.849.502 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.27.322.596 I slot print_timing: id  0 | task 0 | prompt eval time =     193.46 ms /    42 tokens (    4.61 ms per token,   217.10 tokens per second)
+0.27.322.609 I slot print_timing: id  0 | task 0 |        eval time =     278.45 ms /    24 tokens (   12.11 ms per token,    82.60 tokens per second)
+0.27.322.609 I slot print_timing: id  0 | task 0 |       total time =     471.91 ms /    66 tokens
+0.27.322.615 I slot print_timing: id  0 | task 0 |    graphs reused =         23
+0.27.322.615 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.27.322.656 I slot      release: id  0 | task 0 | stop processing: n_tokens = 65, truncated = 0
+Traceback (most recent call last):
+  File "/home/whn/ModelGate/scripts/demo_real_model.py", line 201, in <module>
+    if __name__=='__main__':raise SystemExit(main())
+                                             ^^^^^^
+  File "/home/whn/ModelGate/scripts/demo_real_model.py", line 124, in main
+    content+=delta;print(delta,end='',flush=True)
+    ^^^^^^^^^^^^^^
+TypeError: can only concatenate str (not "NoneType") to str

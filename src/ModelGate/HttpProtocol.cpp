@@ -116,7 +116,11 @@ ParseResult HttpProtocol::parse(Buffer &buffer)
         if (!valid_token(raw_name))
             return ParseResult::ERROR;
         std::string name = lower(raw_name);
-        std::string value = trim(header_line.substr(colon + 1));
+        const std::string raw_value = header_line.substr(colon + 1);
+        for (unsigned char c : raw_value)
+            if ((c < 32 && c != 9) || c == 127)
+                return ParseResult::ERROR;
+        std::string value = trim(raw_value);
         if (name == "content-length" || name == "host" || name == "authorization" || name == "if-match" ||
             name == "content-type")
         {

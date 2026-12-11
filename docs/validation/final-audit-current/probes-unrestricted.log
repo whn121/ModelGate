@@ -1,0 +1,15 @@
+Traceback (most recent call last):
+  File "/tmp/modelgate-final-audit/probe.py", line 25, in <module>
+    eventually(lambda: cli('PING') == 'PONG')
+  File "/home/whn/ModelGate/tests/support.py", line 30, in eventually
+    value = fn()
+            ^^^^
+  File "/tmp/modelgate-final-audit/probe.py", line 25, in <lambda>
+    eventually(lambda: cli('PING') == 'PONG')
+                       ^^^^^^^^^^^
+  File "/tmp/modelgate-final-audit/probe.py", line 23, in cli
+    return subprocess.run(['redis-cli', '-p', str(redis_port), *args],
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 571, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '['redis-cli', '-p', '54087', 'PING']' returned non-zero exit status 1.
