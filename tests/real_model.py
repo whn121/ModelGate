@@ -1,13 +1,11 @@
 """Optional real llama.cpp acceptance. Requires an actual local GGUF and server binary."""
-import copy
+import http.client
 import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
-import time
-import http.client
-from support import *
+
+from support import ADMIN, KEY, Processes, call, chat, config, eventually, port
 
 
 def main():
@@ -28,7 +26,7 @@ def main():
                                  'timeout_ms': 30000})
         cfg['upstreams'][0]['timeout_ms'] = 30000
         cfg['traffic'] = {'request_timeout_ms': 30000}
-        gate, p = proc.gate(cfg)
+        _, p = proc.gate(cfg)
         s, _, b = call(p, '/v1/models', 'GET')
         assert s == 200 and json.loads(b)['data'][0]['id'] == 'm'
         print('REAL llama.cpp models through authenticated gateway: PASS')

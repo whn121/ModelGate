@@ -20,6 +20,7 @@ public:
 
     static AsyncLogger& instance();
 
+    static bool enabled(Level level);
     void log (Level level,const std::string& msg); //业务线程调用，只入队
     void stop(); //停止日志线程并 flush
 
@@ -47,6 +48,12 @@ private:
 
 
 // 宏
-#define LOG_INFO(msg)  AsyncLogger::instance().log(AsyncLogger::INFO, msg)
-#define LOG_WARN(msg)  AsyncLogger::instance().log(AsyncLogger::WARN, msg)
-#define LOG_ERROR(msg) AsyncLogger::instance().log(AsyncLogger::ERROR, msg)
+#define MODELGATE_LOG(level, msg)                                    \
+    do                                                             \
+    {                                                              \
+        if (AsyncLogger::enabled(level))                           \
+            AsyncLogger::instance().log(level, (msg));              \
+    } while (false)
+#define LOG_INFO(msg) MODELGATE_LOG(AsyncLogger::INFO, msg)
+#define LOG_WARN(msg) MODELGATE_LOG(AsyncLogger::WARN, msg)
+#define LOG_ERROR(msg) MODELGATE_LOG(AsyncLogger::ERROR, msg)

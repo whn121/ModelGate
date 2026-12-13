@@ -1,9 +1,11 @@
 #include "ThreadPool/WorkThreadPool.h"
 #include "Logger/AsyncLogger.h"
 
+#include <sstream>
 #include <utility>
 
-WorkThreadPool::WorkThreadPool(int num, std::size_t capacity) : num_(num > 0 ? num : 4), queue_(capacity)
+WorkThreadPool::WorkThreadPool(int num, std::size_t capacity, std::string name)
+    : name_(std::move(name)), num_(num > 0 ? num : 4), queue_(capacity)
 {
     try
     {
@@ -25,6 +27,7 @@ WorkThreadPool::~WorkThreadPool()
 
 TaskQueue::PushResult WorkThreadPool::submit(Task &&task)
 {
+    task.queued_at = std::chrono::steady_clock::now();
     queued.fetch_add(1);
     const auto result = queue_.tryPush(std::move(task));
 
@@ -32,6 +35,7 @@ TaskQueue::PushResult WorkThreadPool::submit(Task &&task)
         return result;
     queued.fetch_sub(1);
     rejected.fetch_add(1);
+    ++rejected_;
     if (result == TaskQueue::PushResult::Full)
     {
         LOG_WARN("WorkThreadPool: rejected task because the queue is full");
@@ -66,6 +70,10 @@ void WorkThreadPool::worker()
             continue;
         }
         active.fetch_add(1);
+        ++active_;
+        ++started_;
+        const auto begin = std::chrono::steady_clock::now();
+        wait_time_.Observe(std::chrono::duration<double>(begin - task.queued_at).count());
         started.fetch_add(1);
         wait_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(
                               std::chrono::steady_clock::now() - task.enqueued)
@@ -84,6 +92,9 @@ void WorkThreadPool::worker()
             LOG_ERROR("WorkThreadPool: task.run_ threw unknown exception");
         }
 
+        execution_time_.Observe(
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
+        --active_;
         active.fetch_sub(1);
         // onComplete_ 也要保护
         // 否则 FIFO 链条会断，后续 task 永远不执行
@@ -123,6 +134,7 @@ void WorkThreadPool::stop()
 void WorkThreadPool::expireTask(Task &task)
 {
     ++expired;
+    ++expired_;
     try
     {
         if (task.onExpire_)
@@ -153,4 +165,21 @@ void WorkThreadPool::reaper()
         std::unique_lock<std::mutex> g(reap_mutex_);
         reap_cv_.wait_for(g, std::chrono::milliseconds(10), [this] { return stop_.load(); });
     }
+}
+
+std::string WorkThreadPool::metricsText() const
+{
+    const auto queue = queue_.statistics();
+    // Names are constructor-owned constants (work/control/stream), never request labels.
+    const auto label = "pool=\"" + name_ + "\"";
+    std::ostringstream out;
+    out << "modelgate_pool_queued{" << label << "} " << queue.queued << "\nmodelgate_pool_capacity{" << label
+        << "} " << queue.capacity << "\nmodelgate_pool_queue_peak{" << label << "} " << queue.peak
+        << "\nmodelgate_pool_threads{" << label << "} " << num_ << "\nmodelgate_pool_active{" << label << "} "
+        << active_ << "\nmodelgate_pool_rejected_total{" << label << "} " << rejected_
+        << "\nmodelgate_pool_expired_total{" << label << "} " << expired_ << "\nmodelgate_pool_started_total{"
+        << label << "} " << started_ << "\n";
+    out << wait_time_.Text("modelgate_pool_wait_seconds", label)
+        << execution_time_.Text("modelgate_pool_execution_seconds", label);
+    return out.str();
 }

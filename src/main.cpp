@@ -62,6 +62,7 @@ int main(int argc, char* argv[])
         service.StartHealthChecks();
 
         Server server;
+        service.SetPoolMetrics([&server] { return server.poolMetricsText(); });
         server.setDrainHandler([&service]{service.Stop();});
         server.setShutdownHandler([&service]{service.BeginStop();});
         server.setcreator([&cfg](int fd, EventLoop* loop)
@@ -115,7 +116,8 @@ int main(int argc, char* argv[])
                 const auto& req = std::any_cast<const HttpRequest&>(message);
                 std::weak_ptr<Connection> weak=conn;
                 service.Process(req,[conn](const std::string& bytes){return conn->sendRaw(bytes);},
-                    [conn]{conn->finishResponse();},[weak]{auto c=weak.lock();return c && c->requestAlive();});
+                    [conn]{conn->finishResponse();},[weak]{auto c=weak.lock();return c && c->requestAlive();},
+                    [conn](const std::string& bytes){return conn->trySendRaw(bytes);}, [conn]{conn->close();});
             }
             catch (const std::bad_any_cast&)
             {

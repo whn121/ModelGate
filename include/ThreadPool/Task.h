@@ -10,6 +10,8 @@ struct Task
     // 任务入池后，Worker 或过期清理线程负责调用完成回调；提交失败由调用方处理。
     std::chrono::steady_clock::time_point enqueued = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
+    // Set by the owning pool on submission; distinct from request receive/deadline origin.
+    std::chrono::steady_clock::time_point queued_at;
     std::function<void()> onExpire_;
     bool control = false;
     std::any message_;          // 解析后的请求消息

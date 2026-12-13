@@ -20,6 +20,7 @@ services:
       - mysql-data:/var/lib/mysql
       - ../migrations/001_modelgate.sql:/docker-entrypoint-initdb.d/001_modelgate.sql:ro
       - ../migrations/002_config_sync_precision.sql:/docker-entrypoint-initdb.d/002_config_sync_precision.sql:ro
+      - ../migrations/003_usage_attempts.sql:/docker-entrypoint-initdb.d/003_usage_attempts.sql:ro
     healthcheck:
       test: [CMD-SHELL, 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h 127.0.0.1 -u modelgate modelgate -N -e "SELECT version FROM schema_migrations"']
       interval: 2s

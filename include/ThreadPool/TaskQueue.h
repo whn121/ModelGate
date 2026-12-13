@@ -19,10 +19,16 @@ class TaskQueue
     Task pop();
     std::vector<Task> expired(std::chrono::steady_clock::time_point);
     void stop();
+    struct Statistics
+    {
+        std::size_t queued, capacity, peak;
+    };
+    Statistics statistics() const;
 
   private:
     std::deque<Task> queue_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
+    std::size_t peak_ = 0;
     std::condition_variable cv_;
     bool stopped_ = false;
     const std::size_t max_size_;

@@ -161,10 +161,20 @@ def main():
                 c.request('POST', '/v1/chat/completions', json.dumps(chat(stream=True, test_case='silent')), {'Authorization': 'Bearer ' + KEY})
                 r = c.getresponse();clients.append((c,r));return r.status
             pool = ThreadPoolExecutor(max_workers=3)
+            finished_before = float(next(line.split()[1] for line in metrics().splitlines()
+                                         if line.startswith('modelgate_upstream_latency_seconds_count ')))
             f1 = pool.submit(open_stream)
             assert f1.result() == 200
+            # A response with committed headers but no completed transfer must not
+            # increment the count paired with completed-attempt cumulative latency.
+            assert float(next(line.split()[1] for line in metrics().splitlines()
+                              if line.startswith('modelgate_upstream_latency_seconds_count '))) == finished_before
             f2 = pool.submit(open_stream)
             eventually(lambda: status()['active_requests'] == 2)
+            m = metrics()
+            assert 'modelgate_pool_active{pool="stream"} 1\n' in m, m
+            assert 'modelgate_pool_queued{pool="stream"} 1\n' in m, m
+            assert 'modelgate_pool_active{pool="work"} 0\n' in m, m
             start = time.monotonic()
             assert call(p, body=chat(stream=True))[0] == 503
             assert call(p, body=chat())[0] == 200

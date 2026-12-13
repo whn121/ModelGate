@@ -64,11 +64,14 @@ def config(up, **extra):
          'upstreams': [{'name': 'up-a', 'model': 'm', 'base_url': f'http://127.0.0.1:{up}/v1',
                         'timeout_ms': 4000}]}
     c.update(extra)
+    if os.environ.get('MODELGATE_TEST_ASYNC') == '1':
+        c['listen'].update(stream_async=True, stream_admission_limit=16)
     return c
 
 
 class Processes:
-    def __init__(self, directory):
+    def __init__(self, directory, binary=BIN):
+        self.binary = binary
         self.directory = Path(directory)
         self.processes = []
         self.files = []
@@ -85,7 +88,7 @@ class Processes:
         path.write_text(json.dumps(cfg))
         env = os.environ.copy()
         env['MODELGATE_ADMIN_KEY'] = ADMIN
-        p = self.start([BIN, '--config=' + str(path)], name, env)
+        p = self.start([self.binary, '--config=' + str(path)], name, env)
         addr = cfg['listen']['port']
         startup=time.monotonic()
         try:

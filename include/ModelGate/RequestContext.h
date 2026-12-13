@@ -13,30 +13,19 @@ std::string Env(const std::string &);
 long long UnixMillis();
 struct RequestContext
 {
-    enum class State
-    {
-        RECEIVED,
-        PARSED,
-        AUTHENTICATED,
-        VALIDATED,
-        ADMITTED,
-        ROUTING,
-        UPSTREAM_ACTIVE,
-        COMPLETED,
-        FAILED,
-        CANCELLED,
-        TIMEOUT
-    };
     std::string request_id = RandomId(), agent_id, model, upstream_id;
-    bool stream = false, admitted = false;
+    bool batch = false;
+    bool stream = false, response_committed = false;
+    int upstream_attempts = 0;
+    std::string last_switch_reason;
     long long request_time = UnixMillis();
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now(),
                                           deadline = std::chrono::steady_clock::time_point::max();
     std::atomic<long long> lease_until_ns{0};
-    std::atomic<State> state{State::RECEIVED};
     std::atomic<bool> cancelled{false}, terminal{false};
     std::function<bool()> client_alive;
     nlohmann::json usage = nullptr;
+    nlohmann::json metered_attempts = nullptr;
     bool LeaseAlive() const
     {
         const auto until = lease_until_ns.load();
@@ -44,13 +33,10 @@ struct RequestContext
                                  std::chrono::steady_clock::now().time_since_epoch())
                                      .count() < until;
     }
-    bool Finish(State s)
+    bool Finish()
     {
         bool expected = false;
-        if (!terminal.compare_exchange_strong(expected, true))
-            return false;
-        state = s;
-        return true;
+        return terminal.compare_exchange_strong(expected, true);
     }
 };
 } // namespace modelgate

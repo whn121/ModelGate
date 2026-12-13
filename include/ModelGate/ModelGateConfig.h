@@ -25,6 +25,10 @@ struct ModelGateConfig
     int config_poll_ms = 500, config_stale_ms = 5000;
     int auth_failures_per_minute = 120, auth_source_capacity = 4096;
     int work_queue = 128, stream_queue = 32, queue_timeout_ms = 2000;
+    int batch_threads = 1, batch_admission_limit = 0, batch_concurrency = 0;
+    bool usage_ledger = false;
+    bool stream_async = false; // Opt-in libcurl multi transport.
+    int stream_admission_limit = 0; // Per instance, before shared quota; zero disables.
     int health_interval_ms = 3000, rpm_limit = 0, tpm_limit = 0, max_concurrency = 0;
     int request_timeout_ms = 60000, slow_client_timeout_ms = 5000;
     int receive_timeout_ms = 10000, rpm_burst = 1;

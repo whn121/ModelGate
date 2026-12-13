@@ -37,6 +37,8 @@ public:
     // 设计意图：把序列化留在业务线程，IO 线程只做字节搬运与 flush，
     // 避免大响应包在 IO 线程上做 encode 阻塞 epoll。
     bool sendRaw(std::string data);
+    // All-or-nothing reservation; false with live connection means backpressure.
+    bool trySendRaw(std::string data);
     void finishResponse();
     bool requestAlive() const { return isConnected() && !peerReadClosed_.load(); }
     void configureOutput(std::size_t high, int timeout_ms) { outputHigh_=high; outputTimeoutMs_=timeout_ms; }

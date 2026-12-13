@@ -54,7 +54,9 @@ for i=2,#KEYS-1,2 do
  buckets[i]=b
  if rpm>0 and b[1]<scale then return {'RPM_LIMIT',0} end
  if tpm>0 and b[2]<budget*scale then return {'TPM_LIMIT',0} end
- if conc>0 and redis.call('ZCOUNT',KEYS[i+1],'('..now,'+inf')>=conc then return {'CONCURRENCY_LIMIT',0} end
+ if conc>0 and redis.call('ZCOUNT',KEYS[i+1],'('..now,'+inf')>=conc then
+  return {#KEYS>8 and i==#KEYS-2 and 'BATCH_SHARED_LIMIT' or 'CONCURRENCY_LIMIT',0}
+ end
 end
 for i=2,#KEYS-1,2 do
  local b=buckets[i]
@@ -126,7 +128,13 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
     const std::string p = config_.redis.prefix + ":{quota}:";
     l->scopes = {p + "global", p + "agent:" + Digest(ctx->agent_id),
                  p + "model:" + Digest(ctx->agent_id + "\n" + ctx->model)};
-    const std::vector<Limits> limits = {global, agent, model};
+    std::vector<Limits> limits = {global, agent, model};
+    if (ctx->batch && config_.batch_concurrency > 0)
+    {
+        l->scopes.push_back(p + "batch");
+        limits.push_back(Limits{0, 0, config_.batch_concurrency});
+    }
+    const auto scope_keys = std::to_string(l->scopes.size() * 2 + 2);
     if (config_.redis.enabled)
     {
         {
@@ -139,7 +147,7 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
             }
             seen_[l->id] = now + 60000;
         }
-        std::vector<std::string> args = {"EVAL", acquire_script, "8", p + "lease:" + l->id};
+        std::vector<std::string> args = {"EVAL", acquire_script, scope_keys, p + "lease:" + l->id};
         for (const auto &s : l->scopes)
         {
             args.push_back(s + ":bucket");
@@ -239,7 +247,7 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
             }
             if (d.concurrency > 0 && b.leases.size() >= static_cast<size_t>(d.concurrency))
             {
-                error = "CONCURRENCY_LIMIT";
+                error = limits.size() > 3 && i + 1 == limits.size() ? "BATCH_SHARED_LIMIT" : "CONCURRENCY_LIMIT";
                 ++concurrency_limited_;
                 return false;
             }
@@ -282,7 +290,7 @@ void TrafficController::Release(const std::shared_ptr<Lease> &l, long long actua
     const long long delta = actual < 0 || actual > 1000000000LL ? 0 : actual - l->budget;
     if (config_.redis.enabled)
     {
-        std::vector<std::string> a = {"EVAL", release_script, "8",
+        std::vector<std::string> a = {"EVAL", release_script, std::to_string(l->scopes.size() * 2 + 2),
                                       config_.redis.prefix + ":{quota}:lease:" + l->id};
         for (const auto &s : l->scopes)
         {
@@ -295,8 +303,10 @@ void TrafficController::Release(const std::shared_ptr<Lease> &l, long long actua
         auto *r = pool_.Command(a, error);
         if (!r || r->type != REDIS_REPLY_INTEGER || r->integer < 0)
             ++release_failed_;
+        else if (r->integer == 0)
+            ++release_missing_; // No live lease observed; settlement was not confirmed.
         if (r)
-            freeReplyObject(r); // Unknown results retain the reservation; leases expire.
+            freeReplyObject(r);
     }
     else
     {
@@ -370,7 +380,7 @@ void TrafficController::Renew()
             }
             locks.push_back(std::move(lock));
             selected.push_back(l);
-            std::vector<std::string> a = {"EVAL", renew_script, "4",
+            std::vector<std::string> a = {"EVAL", renew_script, std::to_string(l->scopes.size() + 1),
                                           config_.redis.prefix + ":{quota}:lease:" + l->id};
             for (const auto &scope : l->scopes)
                 a.push_back(scope + ":leases");
@@ -452,6 +462,7 @@ nlohmann::json TrafficController::Stats() const
     j["tpm_limited_total"] = tpm_limited_.load();
     j["concurrency_limited_total"] = concurrency_limited_.load();
     j["lease_release_failed_total"] = release_failed_.load();
+    j["lease_release_missing_total"] = release_missing_.load();
     j["quota_state_errors_total"] = quota_faults_.load();
     j["algorithm"] = "token_bucket";
     j["rpm_burst"] = config_.rpm_burst;

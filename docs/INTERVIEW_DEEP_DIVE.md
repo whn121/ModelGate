@@ -50,7 +50,7 @@
 
 **为什么问 / 考察：** 面试官想判断是否理解慢调用的传染。考察阻塞点与过载处理。
 
-**当前准确答案：** IO loop 做解析和字节读写；普通 worker 做 Process 和 JSON curl；SSE 在准入后移到 stream_pool；管理和 MySQL 控制操作走 control_pool。长 SSE 不长期占普通 worker，DB 控制锁不占数据 worker。各池有独立有界队列，但统计 WorkThreadPool static counters 是三个池汇总。
+**当前准确答案：** IO loop 做解析和字节读写；普通 worker 做 Process 和 JSON curl；SSE 在准入后移到 stream_pool；管理和 MySQL 控制操作走 control_pool。长 SSE 不长期占普通 worker，DB 控制锁不占数据 worker。各池有独立有界队列；新增 modelgate_pool_* 按固定 pool 标签独立计量，static counters 和旧指标保留三个池汇总兼容语义。新 wait 从实际 submit 的 queued_at 算起，旧累计 wait 仍包含收包/解析。
 
 **源码入口：** `src/Server/Server.cpp 构造/start；src/main.cpp task initializer；src/ModelGate/ModelGateService.cpp Process；src/ThreadPool/WorkThreadPool.cpp`。
 
@@ -106,7 +106,7 @@
 
 **为什么问 / 考察：** 面试官会区分本地幂等与全系统 exactly-once。考察状态机和结算归属。
 
-**当前准确答案：** Finish 用 compare_exchange_strong 争取 terminal；只有赢家执行 Finalize 的 active 递减、Release、usage 指标、审计尝试和终态日志。deadline 赋值后只读，cancelled/state/lease_until_ns 是 atomic；usage 在一个执行线程收集。CAS 不保证 Redis 命令成功，不保证审计 durable，不保证上游只推理一次，也不表示所有 socket 字节已送达。
+**当前准确答案：** Finish 用 compare_exchange_strong 争取 terminal；只有赢家执行 Finalize 的 active 递减、Release、usage 指标、审计尝试和终态日志。deadline 赋值后只读，`cancelled`、`terminal` 和 `lease_until_ns` 是 atomic；usage 在一个执行线程收集。CAS 不保证 Redis 命令成功，不保证审计 durable，不保证上游只推理一次，也不表示所有 socket 字节已送达。
 
 **源码入口：** `include/ModelGate/RequestContext.h Finish/LeaseAlive；src/ModelGate/ModelGateService.cpp Finalize/Execute`。
 
@@ -372,7 +372,7 @@
 
 **为什么问 / 考察：** 面试官在核验项目证据。考察统计范围、采样和故障定位。
 
-**当前准确答案：** 请求计数覆盖聊天 Process；Finalize 输出一次 request_id 终态日志/审计，并按有效 usage 累计 token counter。latency 分位来自最近 8192 个终态请求，排序取 floor((n-1)*p)，包含排队/模型/部分背压；不是纯网关 overhead 或全历史 histogram。Redis/配置分位也有样本上限；指标 label 只用配置上游名，不能带 request_id/key/prompt。
+**当前准确答案：** 请求计数覆盖聊天 Process；Finalize 输出一次 request_id 终态日志/审计，并按有效 usage 累计 token counter。latency 分位来自最近 8192 个终态请求，排序取 floor((n-1)*p)，包含排队/模型/部分背压；不是纯网关 overhead 或全历史 histogram。Redis/配置分位也有样本上限；新增 pool/阶段使用固定桶 lifetime histogram，可跨实例聚合 bucket，旧分位不可平均。request Summary 补 lifetime sum/count 和 window_samples，Redis 补 Borrow/Pipeline count。标签只用固定池名和配置上游名，不能带 request_id/key/prompt。
 
 **源码入口：** `ModelGateService.cpp Finalize/MetricsText/SyncStats；RedisPool.cpp Stats；Metrics/Metrics.h`。
 
@@ -395,3 +395,25 @@
 **局限与下一步：** 只验证本机模型和兼容服务，不承诺所有供应商/生产 GPU 性能。继续接入真实供应商需凭证、网络、模型名和失败计费契约验证，不能编造线上使用量或个人贡献。
 
 **实现与验证状态：** 双真实模型 + Redis/MySQL/WAL 完整演示已运行；Mock 故障注入与真实推理结果明确分开。
+
+
+## 本轮可深挖的证据
+
+MySQL 为什么会 HTTP 全成功但丢审计：请求只入有界异步队列，旧 Writer 每条记录 prepare/execute 两次，峰值流量超过消费速度就触发 dropped。优化仅在同事务内改为最多 64 行、参数目标 256KiB 的多行语句；不是把队列调大或让请求等待数据库。第一 SQL 子批已写入、后续 usage 类型错误时整个事务仍回滚；COMMIT 后 checkpoint 前 crash 的原始重放幂等测试继续执行。最终测量还比较数据库实际行数，不能只看 HTTP success。
+
+SSE 为什么不能逐行找 DONE：同一 event 的多个 data 应用换行合并，单行 [DONE] 后还有 data 不是结束标记。内部有界合并只用于 usage/DONE，不改转发字节；末尾无换行只在 clean HTTP EOF 容忍，截断传输不会因提前看见 DONE 而成功。media type 必须精确匹配，text/event-stream-invalid 不合法。
+
+为什么没有 curl_multi：并发矩阵和延迟/chunk profile 能观察 Stream 排队及同步线程上限，但同机 Python Mock、负载端和 MySQL 共享 4 CPU，不足以证明线程调度是主热点。保留简单同步模型及工作池隔离，既承认长流的线程上限，也不把架构重写当优化成果。详细数值与失败记录见 PERFORMANCE/FINAL_VALIDATION。
+
+
+## 最后性能轮可追问的证据
+
+**为什么原先CPU降低但QPS也降低不能说更高效？** CPU只统计网关，客户端、Python Mock、Redis和MySQL共享4个逻辑CPU；线程可能在上游/提交/调度等待。同机顺序短窗口的QPS不能只归因于网关代码。最后轮先保存实际上一轮源码与二进制，再以相同严格正文/usage校验、有限配额、三轮及不同版本顺序测量；负向轮次也保留。最终性能恢复与否按PERFORMANCE顶部各场景判断，不能背诵历史14.4%为确定代码退化率。
+
+**有哪些有Profile依据的小优化？** 关闭的INFO消息先构造JSON再被log丢掉，宏级enabled避免求值，不改变开启日志；std::any两次复制完整HTTP请求改move到run；SSE逐字符追加改有界memchr/span，仍调用原Line/Event；Chunk用to_chars；审计非WAL收到首条后最多合并5ms，prepared SQL按连接最多8项LRU复用。没有新内存池或curl_multi。gprof是另建-pg可执行采样，多线程调用数不精确，不能据其百分比宣称全进程提速。
+
+**双网关missing怎么解释？** 先区分事件产生、成功入队、queue_full、writer retry、shutdown、WAL append与durable pending；记录生成数不等于数据库新增行数，重放/重复request_id仍只有一条DB记录。最后测试连业务403也核对ID集合，强制锁表验证每条损失可归属，DB不可用且WALdurable后恢复核对全部ID。历史32MiB MySQL fixture在累计表工作集/磁盘压力下会消费落后，本轮还加入固定历史seed压力，结果不能被“HTTP零错误”掩盖。
+
+**5ms合批有没有降低数据保证？** HTTP原本不等审计DB COMMIT，窗口增加的是异步落库等待，COMMIT/fsync策略和WAL先durable后Writer/COMMIT后checkpoint不变；没有关binlog/redo持久化。停机跳过合批等待、仍受原预算；队列满/未fsync crash可丢，必须明确。语句缓存属于writer和其连接，失败先close statements再close连接，重连必须reprepare，控制连接不共享。
+
+**为什么保留失败？** Release曾active慢请求断开及1200ms续租断言失败；增加clock/Redis TTL/score/steady诊断，不增TTL不删断言；单独5轮及随后完整测试通过仍不证明根因已消失。默认TSan映射失败与兼容PASS分开。能解释失败边界比笼统“全绿生产级”更可信，最终代码冻结不等于所有环境可靠性的数学证明。

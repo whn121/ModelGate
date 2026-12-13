@@ -45,7 +45,7 @@ work、control、stream 是 `WorkThreadPool` 的三个独立实例；`IoThreadPo
 
 SSE 的 Process 仍先在 work pool 校验并准入，随后投到 stream pool 的 Execute。Handle 是复用 Process 的同步嵌入入口。
 
-RequestContext 状态：RECEIVED→PARSED→AUTHENTICATED→VALIDATED→ADMITTED→ROUTING→UPSTREAM_ACTIVE→COMPLETED/FAILED/CANCELLED/TIMEOUT。枚举用于观察，非强制逐边状态机。Finalize 的 terminal CAS 让计数、Release 和审计尝试只执行一次。它不是远端 exactly-once，也不代表 socket/审计已经持久完成。
+请求按解析、鉴权、校验、准入、路由和上游调用推进，不保存无人读取的中间状态枚举。`Finalize` 通过 `RequestContext::Finish` 争取一次性收尾权限，随后根据 HTTP 状态和取消标志记录 COMPLETED/FAILED/CANCELLED/TIMEOUT。计数、Release 和审计只尝试一次。它不是远端 exactly-once，也不代表 socket/审计已经持久完成。
 
 ## 截止、取消与发送
 
@@ -70,3 +70,33 @@ MySQL control_state.configuration 是动态配置唯一权威，config_history �
 ## 停机顺序
 
 主 loop 返回→摘 Acceptor/监听→IO closeAllConnections→BeginStop→排空 work/control→service.Stop（join health/config/lease、排空 stream、停止审计 spool/writer）→关闭剩余连接/IO 回调屏障→stop/join IO。业务和 stream 排空时 IO 仍存活；不先销毁 loop。TTL 回收崩溃残留租约，持久 WAL 留待重启重放。
+
+
+## 2026-12-12 指标与流观察语义
+
+Work、Control、Stream 的 `modelgate_pool_*{pool="work|control|stream"}` 来自各自实例；`queued/capacity/threads/active` 是当前 Gauge，`queue_peak` 是进程内该队列全生命周期精确峰值（队列锁内更新，包含预热），`rejected/expired/started_total` 是 Counter。pool wait 在实际 submit 记录 `queued_at`，只计实际开始的任务；expired 不混入 started，execution 计 run 含抛异常耗时，不包含 onComplete。原 `modelgate_work_queue_size/active_workers/task_wait_*` 保留历史三个池聚合语义，旧 wait 仍从请求首字节算起，新增池指标应优先使用。
+
+阶段指标均为固定桶全生命周期 Histogram，单位秒：`receive_to_process` 从客户端首字节到 Process，包含收包、解析和普通池排队；`quota_acquire` 包含 local/Redis 准入及失败；`upstream_connect/first_byte/first_body/total` 每次 curl attempt 分别来自连接、上游响应首字节（可能仅 Header）、首次 Body callback、完整 perform 时间（含 SSE 背压）。未连接/未收到对应字节的 attempt 不计入相应 first/connect 分布；total 计失败 attempt。旧 `upstream_latency_seconds_sum/count` 按完成的 attempt 配对，`upstream_requests_total` 另外表示开始次数，不能把在途尝试混进完成耗时的平均值。`response_enqueue` 每次 Execute Sink 耗时，包含 sendRaw 背压等待，不能当客户端接收时间。客户端性能脚本单独测响应头、首个非空 body 和完整读取时间。
+
+桶上界为 0.1/0.5/1/5/10/25/50/100/250/500/1000/5000ms 和 +Inf；`_bucket` 累积，`_sum/_count` 全生命周期。多实例可聚合相同 bucket 后 histogram_quantile；同一时刻原子字段不是事务快照。`modelgate_request_latency_seconds` 保留最近 8192 终态样本的本地 Summary quantile，新增 lifetime sum/count 和 window_samples；不能平均多个实例的 quantile，也不能将它当 lifetime Histogram。Redis 原有分位为最近 4096 次 Borrow/Pipeline 的 Gauge，sum/count 则是各自 lifetime 尝试（一次 Pipeline 可含多个命令）。配置传播分位为最近 1024 样本。
+
+MySQL `mysql_batch_seconds` 覆盖一个逻辑批次 START TRANSACTION 到 COMMIT/异常，包括连接重建，失败尝试也入桶；并非单请求可相加的同步延迟。audit queue size/peak/capacity 和 dropped 必须与 HTTP success 一起看。Writer 每子批至多 64 行、参数目标 256KiB；一个大于目标的单记录单独发送，与旧单记录大小行为一致；所有子批和 audit/usage 仍同一事务、主键幂等，COMMIT 后才 checkpoint。
+
+SSE 仍逐 curl callback 透传原始字节，不做重新序列化。内部仅观察最长 64KiB 行和最长 64KiB 合并 data event，支持 LF/CRLF、跨 callback、多行 data、空 event/注释，提取合法 usage 与独立 DONE。clean HTTP EOF 时容忍最后 data 无换行；HTTP framing 截断即使已经看到 DONE 也失败。超大行/event 主动终止，未实现独立 CR 换行、BOM、EventSource reconnection、id/retry 状态机，不能宣称完整通用 SSE 实现。Content-Type 精确 media type（允许参数），冲突的重复 Content-Type 在提交前拒绝；相同重复值容忍。提交 200 后不重试。日志 response_committed 表示开始尝试提交 SSE Header（Sink 失败或部分入队也保守保持 true），不是确认客户端已接收。
+
+
+Persistence 创建 spooler/writer 时采用构造异常清理：如果后续线程创建抛异常，Stop 唤醒并 join 已启动线程后再抛出，避免 joinable std::thread 析构 terminate。IO/Work 原有构造失败路径未改变，新增链接器注入测试确认。该测试依赖 GNU libstdc++ 的 thread-start ABI，只在 GNU 构建注册，不给生产加入故障开关。
+
+## 最终性能收口的实现边界
+
+本轮保留 Reactor、Connection 状态机、三业务池、Redis Lua、curl easy 和异步持久化架构。日志宏先检查固定运行级别，再求值消息表达式；开启的日志仍按原路径写入，鉴权/审计/配额不因日志级别改变。Connection 在 Task 初始化器检查消息后，将消息所有权移动到 run 回调，消除两个完整请求拷贝；run/expiry/completion 的认领和 weak_ptr 寿命不变。
+
+SSE Body 在同一 curl callback 内用 memchr 查 LF 并批量追加有界 span，继续逐行调用原 Line/Event 观察器；64KiB 行和合并 event 上限、CRLF、跨 callback、usage/DONE、取消和透明字节转发保持。HTTP chunk 长度用 to_chars 写十六进制并一次预留字符串空间，避免每个 chunk 的 stringstream/locale 开销；不是合并或延迟流式事件。
+
+非 WAL 审计 Writer 收到第一条后最多再等待 5ms 或等到 audit.batch 满，随后按原批次上限、同一事务和实际 COMMIT 执行。原实现队列非空就立即提交，在轻中负载下批次远小于配置的64条，造成大量 durable commit。这个有界合并只增加异步记录的等待，不让 HTTP 等数据库，也不改变 MySQL redo/binlog 或 WAL fdatasync 设置。停机时不再等待合并间隔，仍受原 shutdown_ms 预算约束。
+
+Writer 独占最多8个 prepared INSERT 句柄，按完整 SQL（包括行数）复用。参数每次重新绑定；控制/查询语句不缓存，失败或断线先关闭全部缓存句柄再关闭 audit 连接，重连重新 prepare。所有 SQL 子批仍位于同一事务，audit/usage 主键幂等、COMMIT→checkpoint 顺序及单大记录行为不变。
+
+审计新增 generated/enqueued/queue_full/after_stop/shutdown_dropped/wal_append_dropped/retry_dropped 计数与非WAL inflight Gauge。generated 是启用MySQL后调用Enqueue的次数，不含尚未进入Process的网络拒绝；enqueued 是成功进入内存队列的次数，write_success 是处理完成的记录数（含幂等重复及WAL恢复），不是 INSERT 新行数。队列满仍保留原可见丢弃策略；Stop 有丢弃时输出一次 audit_shutdown 元数据告警。静止且无恢复时 generated=enqueued+queue_full+after_stop；非WAL排空后 enqueued=write_success+retry_dropped+shutdown_dropped。并发采样不构成原子快照；WAL恢复记录另由 wal_recovered_total/pending/sequence 解释，不能把历史重放算本进程新事件。
+
+这些计数用于解释损失，不构成无损审计架构。HTTP成功不等待审计durable；未入队/未fsync的事件在崩溃或掉电时可能丢失。WAL只承诺其 durable 范围内可重放，数据库提交未知时按主键幂等恢复。生产计费无损需要另定义同步接纳合同，本轮未改变现有HTTP语义来制造该承诺。

@@ -133,6 +133,18 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
         return bad("INVALID_THREAD_COUNT");
     if (c.health_interval_ms < 200 || c.health_interval_ms > 3600000)
         return bad("INVALID_HEALTH_INTERVAL");
+    if (c.batch_threads < 1 || c.batch_threads > 64 || c.batch_admission_limit < 0 ||
+        c.batch_concurrency < 0 || ((c.batch_admission_limit == 0) != (c.batch_concurrency == 0)) ||
+        (c.batch_concurrency &&
+         (!c.auth_enabled || !c.stream_async || c.batch_admission_limit >= c.stream_admission_limit ||
+          c.batch_concurrency >= c.max_concurrency)))
+        return bad("INVALID_BATCH_ISOLATION");
+    if (c.usage_ledger && (!c.mysql.enabled || c.retry_http_errors))
+        return bad("USAGE_LEDGER_REQUIRES_MYSQL_AND_SAFE_RETRIES");
+    if (c.stream_async && (c.stream_admission_limit == 0 || c.send_high_bytes < 32768))
+        return bad("INVALID_ASYNC_STREAM_LIMITS");
+    if (c.stream_admission_limit < 0 || c.stream_admission_limit > 65536)
+        return bad("INVALID_STREAM_ADMISSION_LIMIT");
     if (c.rpm_limit < 0 || c.tpm_limit < 0 || c.max_concurrency < 0)
         return bad("INVALID_LIMIT");
     if (c.work_queue < 1 || c.stream_queue < 1 || c.work_queue > 65536 || c.stream_queue > 65536 ||
@@ -211,6 +223,9 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
                 !names.insert(a.at("agent_id").get<std::string>()).second || a.value("name", "").size() > 256)
                 return bad("INVALID_AGENT");
             (void)a.value("enabled", true);
+            auto cls = a.value("traffic_class", std::string("online"));
+            if (cls != "online" && (cls != "batch" || !c.batch_concurrency))
+                return bad("INVALID_TRAFFIC_CLASS");
             ReadLimits(a.value("limits", json::object()), c.agent_defaults);
             if (!a.at("models").is_array() || !a.at("keys").is_array())
                 return bad("INVALID_AGENT");
@@ -274,6 +289,8 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
                                                       "stream_threads",
                                                       "work_queue",
                                                       "stream_queue",
+                                                      "stream_admission_limit",
+                                                      "batch_admission_limit", "batch_threads", "batch_concurrency",
                                                       "queue_timeout_ms",
                                                       "health_interval_ms",
                                                       "rpm_limit",
@@ -348,12 +365,17 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.config_stale_ms = sync.value("stale_ms", c.config_stale_ms);
         c.work_queue = l.value("work_queue", c.work_queue);
         c.stream_queue = l.value("stream_queue", c.stream_queue);
+        c.batch_threads = l.value("batch_threads", c.batch_threads);
+        c.batch_admission_limit = l.value("batch_admission_limit", c.batch_admission_limit);
+        c.stream_async = l.value("stream_async", c.stream_async);
+        c.stream_admission_limit = l.value("stream_admission_limit", c.stream_admission_limit);
         c.queue_timeout_ms = l.value("queue_timeout_ms", c.queue_timeout_ms);
         c.health_interval_ms = l.value("health_interval_ms", c.health_interval_ms);
         c.rpm_limit = l.value("rpm_limit", 0);
         c.tpm_limit = l.value("tpm_limit", 0);
         c.max_concurrency = l.value("max_concurrency", 0);
         const auto t = r.value("traffic", json::object());
+        c.batch_concurrency = t.value("batch_concurrency", c.batch_concurrency);
         c.receive_timeout_ms = t.value("receive_timeout_ms", c.receive_timeout_ms);
         c.rpm_burst = t.value("rpm_burst", c.rpm_burst);
         c.request_timeout_ms = t.value("request_timeout_ms", c.request_timeout_ms);
@@ -410,6 +432,7 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.wal.sync_ms = wal.value("sync_ms", c.wal.sync_ms);
         c.wal.segment_bytes = wal.value("segment_bytes", c.wal.segment_bytes);
         c.wal.max_bytes = wal.value("max_bytes", c.wal.max_bytes);
+        c.usage_ledger = audit.value("usage_ledger", c.usage_ledger);
         c.audit_queue = audit.value("queue", c.audit_queue);
         c.audit_batch = audit.value("batch", c.audit_batch);
         c.audit_retries = audit.value("retries", c.audit_retries);
@@ -466,6 +489,10 @@ json ConfigJson(const ModelGateConfig &c)
               {"control_timeout_ms", c.control_timeout_ms},
               {"work_queue", c.work_queue},
               {"stream_queue", c.stream_queue},
+              {"stream_admission_limit", c.stream_admission_limit},
+              {"stream_async", c.stream_async},
+              {"batch_threads", c.batch_threads},
+              {"batch_admission_limit", c.batch_admission_limit},
               {"queue_timeout_ms", c.queue_timeout_ms},
               {"health_interval_ms", c.health_interval_ms},
               {"rpm_limit", c.rpm_limit},
@@ -473,6 +500,7 @@ json ConfigJson(const ModelGateConfig &c)
               {"max_concurrency", c.max_concurrency}}},
             {"traffic",
              {{"request_timeout_ms", c.request_timeout_ms},
+              {"batch_concurrency", c.batch_concurrency},
               {"receive_timeout_ms", c.receive_timeout_ms},
               {"rpm_burst", c.rpm_burst},
               {"slow_client_timeout_ms", c.slow_client_timeout_ms},
@@ -527,6 +555,7 @@ json ConfigJson(const ModelGateConfig &c)
                 {"sync_ms", c.wal.sync_ms},
                 {"segment_bytes", c.wal.segment_bytes},
                 {"max_bytes", c.wal.max_bytes}}},
+              {"usage_ledger", c.usage_ledger},
               {"queue", c.audit_queue},
               {"batch", c.audit_batch},
               {"retries", c.audit_retries},

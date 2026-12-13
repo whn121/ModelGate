@@ -6,9 +6,29 @@
 #include <filesystem>
 #include <fstream>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 using namespace modelgate;
 static bool fail_write = false, fail_stat = false, fail_chmod = false;
+enum class SyncFault { None, Error, ExitBefore, ExitAfter };
+static SyncFault sync_fault = SyncFault::None;
+extern "C" int __real_fdatasync(int);
+extern "C" int __wrap_fdatasync(int fd)
+{
+    const auto fault = sync_fault;
+    sync_fault = SyncFault::None;
+    if (fault == SyncFault::ExitBefore)
+        ::_exit(71);
+    if (fault == SyncFault::Error)
+    {
+        errno = EIO;
+        return -1;
+    }
+    const auto result = __real_fdatasync(fd);
+    if (fault == SyncFault::ExitAfter)
+        ::_exit(result == 0 ? 72 : 73);
+    return result;
+}
 extern "C" int __real_fstat(int, struct stat *);
 extern "C" int __wrap_fstat(int fd, struct stat *status)
 {
@@ -127,8 +147,54 @@ void CheckDirectoryPermissions()
     assert(std::filesystem::is_empty(root / "target"));
     std::filesystem::remove_all(root);
 }
+void CheckSyncBoundary()
+{
+    for (const auto fault : {SyncFault::Error, SyncFault::ExitBefore, SyncFault::ExitAfter})
+    {
+        ModelGateConfig::Wal config;
+        config.directory = "/tmp/mg-wal-sync-" + RandomId();
+        const auto first = record();
+        const auto tail = record();
+        {
+            AuditWal wal(config);
+            assert(wal.Append({first}));
+        }
+        const auto child = ::fork();
+        assert(child >= 0);
+        if (child == 0)
+        {
+            AuditWal wal(config);
+            sync_fault = fault;
+            const auto accepted = wal.Append({tail});
+            ::_exit(!accepted && fault == SyncFault::Error ? 70 : 74);
+        }
+        int status = 0;
+        assert(::waitpid(child, &status, 0) == child && WIFEXITED(status));
+        assert(WEXITSTATUS(status) == (fault == SyncFault::Error ? 70 : fault == SyncFault::ExitBefore ? 71 : 72));
+        {
+            AuditWal wal(config);
+            const auto rows = wal.Read(2);
+            assert(!rows.empty() && rows[0].sequence == 1 && rows[0].data == first);
+            if (fault == SyncFault::Error)
+                assert(rows.size() == 1);
+            else if (fault == SyncFault::ExitAfter)
+                assert(rows.size() == 2);
+            // Process exit before fdatasync may leave a readable frame in page cache.
+            if (rows.size() == 2)
+                assert(rows[1].sequence == 2 && rows[1].data == tail);
+            wal.Commit(rows.back().sequence);
+        }
+        {
+            AuditWal wal(config);
+            assert(wal.Read(2).empty());
+        }
+        std::filesystem::remove_all(config.directory);
+    }
+}
+
 int main()
 {
+    CheckSyncBoundary();
     CheckDirectoryPermissions();
     auto directory = "/tmp/mg-wal-" + RandomId();
     std::filesystem::create_directory(directory);

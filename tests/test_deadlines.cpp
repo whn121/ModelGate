@@ -1,6 +1,7 @@
 #include "ThreadPool/WorkThreadPool.h"
 #include <cassert>
 #include <future>
+#include <stdexcept>
 #include <thread>
 int main()
 {
@@ -26,6 +27,8 @@ int main()
     Task filler;
     filler.deadline = deadline;
     filler.run_ = [&] { ++calls; };
+    filler.onExpire_ = [] { throw std::runtime_error("expiry callback"); };
+    filler.onComplete_ = [] { throw std::runtime_error("expiry completion"); };
     assert(pool.submit(std::move(filler)) == TaskQueue::PushResult::Success);
     Task rejected;
     rejected.run_ = [&] { ++calls; };
@@ -34,11 +37,46 @@ int main()
     completed.get_future().wait();
     assert(calls == 0);
     Task next;
-    next.run_ = [&] { ++calls; };
+    std::atomic<int> completed_calls{0};
+    next.run_ = [&]
+    {
+        ++calls;
+        throw std::runtime_error("task");
+    };
+    next.onComplete_ = [&]
+    {
+        ++completed_calls;
+        throw std::runtime_error("completion");
+    };
     assert(pool.submit(std::move(next)) == TaskQueue::PushResult::Success);
     release.set_value();
     pool.stop();
     assert(calls == 1);
+    assert(completed_calls == 1);
+    const auto first = pool.metricsText();
+    assert(first.find("modelgate_pool_rejected_total{pool=\"unnamed\"} 1\n") != std::string::npos);
+    assert(first.find("modelgate_pool_expired_total{pool=\"unnamed\"} 2\n") != std::string::npos);
+    assert(first.find("modelgate_pool_queue_peak{pool=\"unnamed\"} 2\n") != std::string::npos);
+    WorkThreadPool independent(1, 1, "independent");
+    Task isolated;
+    isolated.run_ = [] {};
+    assert(independent.submit(std::move(isolated)) == TaskQueue::PushResult::Success);
+    independent.stop();
+    const auto second = independent.metricsText();
+    assert(second.find("modelgate_pool_rejected_total{pool=\"independent\"} 0\n") != std::string::npos);
+    assert(second.find("modelgate_pool_expired_total{pool=\"independent\"} 0\n") != std::string::npos);
+    assert(second.find("modelgate_pool_started_total{pool=\"independent\"} 1\n") != std::string::npos);
+    assert(second.find("modelgate_pool_execution_seconds_count{pool=\"independent\"} 1\n") !=
+           std::string::npos);
+    assert(second.find("modelgate_pool_active{pool=\"independent\"} 0\n") != std::string::npos);
+    DurationMetric duration;
+    duration.Observe(.001);
+    duration.Observe(.002);
+    const auto histogram = duration.Text("test_seconds");
+    assert(histogram.find("test_seconds_bucket{le=\"0.001\"} 1\n") != std::string::npos);
+    assert(histogram.find("test_seconds_bucket{le=\"+Inf\"} 2\n") != std::string::npos);
+    assert(histogram.find("test_seconds_count 2\n") != std::string::npos);
+    assert(histogram.find("test_seconds_sum 0.003\n") != std::string::npos);
     assert(WorkThreadPool::expired == 2);
     TaskQueue queue(1);
     Task occupied;

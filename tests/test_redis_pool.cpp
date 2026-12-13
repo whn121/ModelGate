@@ -1,5 +1,6 @@
 #include "RedisPool.h"
 #include "TrafficController.h"
+#include <algorithm>
 #include <cassert>
 #include <cstdlib>
 #include <future>
@@ -57,11 +58,50 @@ int main()
     }
     // Keep 128 live leases beyond three TTL periods while renewing bounded pipelines.
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(3800);
+    long long max_cycle_us = 0, max_clock_step_ms = 0;
+    auto wall_before = UnixMillis();
+    bool reported_loss = false;
+    auto previous = std::chrono::steady_clock::now();
     while (std::chrono::steady_clock::now() < until)
     {
+        const auto now = std::chrono::steady_clock::now();
+        max_cycle_us = std::max<long long>(
+            max_cycle_us, std::chrono::duration_cast<std::chrono::microseconds>(now - previous).count());
+        const auto wall_now = UnixMillis();
+        const auto steady_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - previous).count();
+        max_clock_step_ms = std::max<long long>(max_clock_step_ms, std::llabs(wall_now - wall_before - steady_ms));
+        wall_before = wall_now;
+        previous = now;
         controller.Renew();
+        if (!reported_loss && std::any_of(contexts.begin(), contexts.end(), [](const auto &ctx) { return ctx->cancelled.load(); }))
+        {
+            reported_loss = true;
+            RedisPool inspect(c.redis);
+            const std::vector<std::vector<std::string>> diagnostic = {
+                {"TIME"}, {"PTTL", c.redis.prefix + ":{quota}:lease:" + leases.front()->id},
+                {"ZSCORE", leases.front()->scopes.front() + ":leases", leases.front()->id}};
+            std::cout << "FIRST_LEASE_LOSS wall_ms=" << UnixMillis() << " steady_remaining_ms="
+                      << std::chrono::duration_cast<std::chrono::milliseconds>(leases.front()->valid_until - std::chrono::steady_clock::now()).count()
+                      << " max_clock_step_ms=" << max_clock_step_ms;
+            for (const auto &command : diagnostic)
+            {
+                auto *response = inspect.Command(command, error);
+                if (response)
+                {
+                    std::cout << " " << command[0] << " type=" << response->type << " int=" << response->integer;
+                    if (response->str) std::cout << " value=" << response->str;
+                    if (response->type == REDIS_REPLY_ARRAY)
+                        for (std::size_t j = 0; j < response->elements; ++j)
+                            if (response->element[j]->str) std::cout << " value=" << response->element[j]->str;
+                    freeReplyObject(response);
+                }
+            }
+            std::cout << std::endl;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
+    std::cout << "RENEWAL_DIAGNOSTIC max_cycle_us=" << max_cycle_us << " max_clock_step_ms=" << max_clock_step_ms << " stats=" << controller.Stats().dump()
+              << std::endl;
     assert(controller.Stats()["active_leases"] == 128);
     for (const auto &ctx : contexts)
         assert(!ctx->cancelled);

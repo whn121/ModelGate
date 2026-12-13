@@ -53,7 +53,14 @@ def main():
                     assert all(s==503 and b'QUEUE_TIMEOUT' in data for s,_,data in results),results
                     assert time.monotonic()-start<.8
                     assert Handler.count==before+2
-                    assert all(f.result(timeout=5)[0]==200 for f in active)
+                    try:
+                        assert all(f.result(timeout=5)[0]==200 for f in active)
+                    except Exception:
+                        print('ACTIVE_REQUEST_FAILURE_STATUS', json.dumps(status()), flush=True)
+                        runtime_log = Path('modelgate.log')
+                        if runtime_log.exists():
+                            print('ACTIVE_REQUEST_FAILURE_LOG', '\n'.join(runtime_log.read_text().splitlines()[-30:]), flush=True)
+                        raise
                 print('Saturated data workers: queued tasks expire/close promptly, no upstream calls; control pool stays live: PASS',flush=True)
                 # Block MySQL control metadata transaction while data workers remain independent.
                 lock=proc.start(['mysql','--no-defaults','-uroot','-S',cfg['mysql']['socket'],'modelgate','-e','START TRANSACTION; SELECT * FROM control_state FOR UPDATE; DO SLEEP(3); ROLLBACK;'],'db-lock')

@@ -44,8 +44,8 @@ namespace
 
 Server::Server()
     : iopool_(Config::instance().io_threads),
-    controlpool_(Config::instance().control_threads,Config::instance().control_queue),
-    workpool_(Config::instance().work_threads,Config::instance().work_queue) {}
+    controlpool_(Config::instance().control_threads,Config::instance().control_queue, "control"),
+    workpool_(Config::instance().work_threads,Config::instance().work_queue, "work") {}
 
 Server::~Server()
 {

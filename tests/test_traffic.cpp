@@ -53,8 +53,8 @@ int main()
     assert(!fourth->cancelled);
     t.Release(b);
     auto c = ctx();
-    assert(c->Finish(RequestContext::State::COMPLETED));
-    assert(!c->Finish(RequestContext::State::FAILED));
+    assert(c->Finish());
+    assert(!c->Finish());
     // Circuit breakers must survive healthy probes; half-open admission is bounded.
     UpstreamConfig u{"one", "m", "http://127.0.0.1:1/v1", "", 1000, true};
     UpstreamRegistry registry({u}, 1, 200, 1);

@@ -2,6 +2,7 @@
 #include "RequestContext.h"
 #include <cassert>
 #include <cstdlib>
+#include <filesystem>
 #include <thread>
 using namespace modelgate;
 using json = nlohmann::json;
@@ -33,6 +34,17 @@ int main()
         p.Stop();
         assert(p.Stats()["audit_dropped_total"].get<int>() > 0);
         assert(p.Stats()["audit_queue_size"] == 0);
+        const auto stats = p.Stats();
+        assert(stats["audit_generated_total"] == 1000);
+        assert(stats["audit_generated_total"].get<long long>() ==
+               stats["audit_enqueued_total"].get<long long>() +
+                   stats["audit_queue_full_total"].get<long long>());
+        assert(stats["audit_enqueued_total"].get<long long>() ==
+               stats["audit_shutdown_dropped_total"].get<long long>() +
+                   stats["audit_retry_dropped_total"].get<long long>());
+        assert(stats["audit_inflight"] == 0);
+        p.Enqueue(Record(RandomId()));
+        assert(p.Stats()["audit_after_stop_total"] == 1);
     }
     if (const char *socket = std::getenv("MODELGATE_TEST_MYSQL_SOCKET"))
     {
@@ -63,6 +75,37 @@ int main()
         assert(failure.Stats()["audit_write_failed_total"].get<int>() == 2);
         assert(failure.Stats()["audit_dropped_total"] == 1);
         // Recovery after a transaction rollback must not poison subsequent writer connections.
+        char directory[] = "/tmp/modelgate-batch-XXXXXX";
+        assert(::mkdtemp(directory));
+        auto transactional = cfg;
+        transactional.wal.enabled = true;
+        transactional.wal.directory = directory;
+        transactional.wal.sync_ms = 1000;
+        transactional.audit_queue = 128;
+        transactional.audit_batch = 66;
+        transactional.audit_shutdown_ms = 500;
+        const auto rollback_id = RandomId();
+        const auto bad_usage_id = RandomId();
+        {
+            Persistence atomic_batch(transactional);
+            atomic_batch.Enqueue(Record(rollback_id));
+            for (int i = 0; i < 64; ++i)
+                atomic_batch.Enqueue(Record(RandomId()));
+            auto invalid = Record(bad_usage_id);
+            // The first 64-row SQL chunk has executed before this late malformed usage.
+            invalid["usage"]["total_tokens"] = "invalid";
+            atomic_batch.Enqueue(invalid);
+            atomic_batch.Stop();
+            assert(atomic_batch.Stats()["audit_write_failed_total"].get<int>() > 0);
+            assert(atomic_batch.Stats()["wal_pending_records"] == 66);
+            const auto audit_rows = atomic_batch.Query(false, from, UnixMillis() + 1000, 200, 0);
+            const auto usage_rows = atomic_batch.Query(true, from, UnixMillis() + 1000, 200, 0);
+            for (const auto &row : audit_rows)
+                assert(row["request_id"] != rollback_id && row["request_id"] != bad_usage_id);
+            for (const auto &row : usage_rows)
+                assert(row["request_id"] != rollback_id && row["request_id"] != bad_usage_id);
+        }
+        std::filesystem::remove_all(directory);
         Persistence recovered(cfg);
         auto good = Record(RandomId());
         recovered.Enqueue(good);

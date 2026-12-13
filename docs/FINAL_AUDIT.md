@@ -1,3 +1,37 @@
+# 2026-12-13 断电接续审计
+
+> 历史报告，不作为当前提交的性能或可靠性结论。 归档说明见[证据索引](validation/README.md)。
+
+当前源码与最后性能冻结轮指纹一致。以下工程轮内容是历史，当前验收以 [FINAL_VALIDATION](FINAL_VALIDATION.md) 顶部及 [PERFORMANCE](PERFORMANCE.md) 顶部为准。重启后新建 Release 的网关及全部13个测试辅助程序与断电前受测二进制逐字节一致；原始HEAD及上一轮源码均可由Git和归档补丁重建。
+
+本次发现并补全空的 `validation/performance-freeze/inventory.json`，新增只读核验工具，检查756000条原始样本重算、源码重建、压缩完整性、命令日志引用和证据清单。应用源码、测试断言和既有性能数据未改；重启后实际重跑的命令、结果和源码清单独立保存在 `validation/performance-freeze/resume-20261213/`。
+
+全面性能恢复仍未达成；异步审计仍受队列容量、停机预算和WAL durable窗口限制；历史间歇性短租约失败尚未定位，默认TSan环境限制需单列。没有把正常双网关审计通过写成任意负载下无损，也没有把恢复证据清单写成新的性能收益。
+
+# 2026-12-12 工程优化审计
+
+本轮事实基线为 `28222900c2d9304cf7ae756711e1009259efe272`，初始工作区干净。未使用 ZIP 覆盖仓库，未提交、推送、reset、clean 或引入依赖。源码指纹、命令和退出码集中在 `validation/engineering-20261212/`。下方原有审计为历史记录。
+
+| 优先级 / 分类 | 源码、原因与实际影响 | 实施、岗位价值 / 风险与验收 |
+|---|---|---|
+| P1 / 已确认缺陷 | `Persistence` 第二个线程创建失败时已启动 spooler 的 thread 析构会 terminate，构造异常跳过类析构函数 | 构造 catch Stop/join。体现异常安全和资源生命周期；链接器注入第二次 thread start 失败：修复前 SIGABRT，修复后 catch EAGAIN 且 fd 无泄漏。IoThreadPool/Work 为正对照：原实现已通过，未改 IO 构造逻辑 |
+| P1 / 已确认缺陷 | `UpstreamClient::Header` 用前缀接受 `text/event-stream-invalid`；多个 Content-Type 取最后一个，可将冲突响应提交成 SSE 200 | 精确比较 media type，参数允许，冲突单值头在提交前失败。体现 HTTP 边界和重试安全。风险：拒绝以前被放行的歧义上游；真实 socket 回归验证 502、单次 attempt、租约归零 |
+| P1 / 已确认缺陷 | `UpstreamClient::Body` 按单行识别 DONE，`data: [DONE]` 后同一 event 还有 data 时误判成功 | 仅有界合并 data 字段用于 usage/DONE 观察；完整 event 再判定，输出仍原字节。体现流协议边界。风险：多行语义更严格；false_done/CRLF/fragment/raw equality 回归 |
+| P1 / 性能证据不足→已定位瓶颈、部分缓解 | `Persistence::WriteBatch` 每条记录两次 prepare/execute；基线矩阵真实出现审计队列 4096 满及 dropped，即使 HTTP 错误率为 0 | 同事务使用多行 prepared SQL，每子批最多 64 行、参数目标 256KiB，单大记录保留旧行为。体现吞吐和持久化语义。风险：批内一条失败回滚全批；新增跨子批回滚断言，原 WAL COMMIT/checkpoint 崩溃测试保留，前后矩阵比较 dropped/DB 行数。最终单实例无缺记录，但双实例仍饱和丢审计，保留为容量边界，不标全负载无损 |
+| P1 / 工程展示不足 | `WorkThreadPool` static 指标混合 Work/Control/Stream，无法定位哪个池占满 | 保留旧静态及旧导出兼容；实例级 active/queued/capacity/peak/rejected/expired/started/wait/execution，通过 Server 注入 Work/Control，Service 导出 Stream。风险：新增原子操作和 scrape 队列锁；隔离/异常/过期测试及性能矩阵验证 |
+| P1 / 性能证据不足 | `bench_modelgate.py` 无预热重复、异常中断、SSE 首块不可测；旧矩阵 16 个样本且未对应最终源码 | 新独立固定 Mock、1/16/64/128、每格 2000、两轮、200 预热，直连控制、成功/错误分开、逐请求原始数据、源与二进制 hash。体现测量诚信。风险：同机 Python/DB 会竞争，报告明确不代表生产容量/纯网关开销 |
+| P2 / 工程展示不足 | `ModelGateService::MetricsText` 最近 8192 分位无 lifetime sum/count；Redis sum 无对应尝试 count；缺上游 connect/TTFB、MySQL batch 和发送入队等待 | 补 Counter/Gauge/Summary TYPE、样本数、固定桶 lifetime histogram、Redis Borrow/Pipeline count、批次耗时/队列峰值。低基数固定 pool 标签；度量边界见 ARCHITECTURE。风险：原子快照近似，不能把 enqueue 当网络交付 |
+| P2 / 工程展示不足 | `ModelGateService::Execute/Finalize` 日志没有 attempt 数、切换原因、SSE 是否提交 | 只加元数据，保留最终 upstream/request_id，默认连接前安全重试、Retry-After 和 committed 边界不变。体现故障解释能力；真实故障/日志脱敏回归 |
+| P2 / 设计边界，不属于缺陷 | 原实现明确只观察单行 SSE；多行 usage、clean EOF 无末尾换行未支持 | 补有界多行观察和 clean HTTP EOF 的 provider 容忍；后者不是宣称完整 EventSource 协议。超大行/event、断流仍失败；验证原字节透明与 token 结算 |
+| P2 / 设计边界，不属于缺陷 | curl easy 同步占 Work/Stream；8 Stream 线程时超出的长流会排队 | 保持 easy、隔离池、有界队列和背压。不同 interval/并发实测量化排队；没有证据证明线程调度是主要 CPU 热点，不做 curl_multi 重写 |
+| P2 / 暂无必要优化 | Reactor fd+generation、Connection weak_ptr/deferred close、TaskQueue 锁内认领、RequestContext 终态 CAS、Lease mutex、Redis Lua 三 scope 前检、Snapshot/epoch、WAL 提交顺序均已有明确保护 | 保留设计，复跑原测试。价值在说明所有权和失败语义；不以一次审查或 Sanitizer 通过宣称形式化无缺陷 |
+
+审查调用链覆盖 `src/main.cpp → Server/Acceptor → IoThreadPool/EventLoop/Channel → Connection/HttpProtocol/Buffer → TaskQueue/WorkThreadPool → ModelGateService/RequestContext → TrafficController/RedisPool → UpstreamRegistry/UpstreamClient → Persistence/AuditWal`，并核对配置验证、日志、测试 fixture 和关闭顺序。未改 HTTP 路径、请求 schema、配置默认值、Redis Lua、Reactor 或 Connection。
+
+保留的边界：单进程 local 配额重启丢失；Redis 不可用 fail closed，未知回复保守保留预算；租约不是远端推理 fencing；MySQL/WAL 异步落地不等于客户端响应时 durable；WAL 仅保护已 fdatasync 的记录；上游 HTTP 错误重试需显式 opt-in 且可能重复费用；FIN 取消不支持通用 half-close 等待响应；健康探测串行；未实现 TLS 服务端/HTTP2/自动 Cluster failover。详见下方历史推导和 ARCHITECTURE。
+
+---
+
 # ModelGate 最终审计
 
 > 本报告保留功能收口阶段（截至 `4508943`）的结论、源码位置和原始结果；后续工程清理与重新验收见 [CLEANUP.md](CLEANUP.md)。
@@ -110,3 +144,6 @@ API 不等审计 fsync；内存/未 durable 数据在 crash/shutdown 超预算�
 已完成定向修复，不追加非必要架构。演示、题库、源码、包的状态以 FINAL_CHANGES/FINAL_VALIDATION 和 DELIVERY_MANIFEST 为准。技术面试最值得讲的五点：三 scope 令牌桶和 TPM 欠账；租约续期与 fencing 边界；CAS/SSE 背压与截止；JSON 权威+事务投影+版本传播；WAL COMMIT/checkpoint 幂等恢复。
 
 仍接受的边界：TPM 软预算、Redis failover 非强一致、异步审计可能丢失、撤权最终一致、MySQL/fsync 无强制实时取消、每连接单请求、缺内置 TLS/Cluster、默认 TSan 运行环境错误（兼容子进程条件下已全量通过）。它们没有伪装为已支持能力。适合作为可复现 C++/AI 后端主项目展示，不等于金融计费级零丢失服务或生产多地域认证。
+
+
+本轮排除的假设：最初怀疑 IoThreadPool 部分启动失败会等待未启动 loop 的屏障。确定性注入实际通过；未启动 EventLoop 的 owner 仍为构造线程，runInLoop 同线程立即执行，因此该推测不成立，保留原实现。证据 `startup-before-ctest.log`：IO/Work PASS、Persistence SIGABRT。不能将源码推测写成已确认缺陷。

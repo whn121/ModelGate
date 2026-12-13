@@ -18,7 +18,8 @@ public:
     Server();
     ~Server();
     bool start();   // 启动服务
-    void stop();    // 停止服务
+    void stop(); // 停止服务
+    std::string poolMetricsText() const { return workpool_.metricsText() + controlpool_.metricsText(); }
     void setcreator (std::function<std::shared_ptr<Connection> (int afd, EventLoop* loop)>); //设置对调为了解耦传给io
 
     void setDrainHandler(std::function<void()> h) { drainHandler_=std::move(h); }

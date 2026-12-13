@@ -75,6 +75,8 @@ def start_gate(port, echo_port, tmp):
             "timeout_ms": 5000, "enabled": True,
         }],
     }
+    if os.environ.get('MODELGATE_TEST_ASYNC') == '1':
+        cfg['listen'].update(stream_async=True, stream_admission_limit=16)
     path = Path(tmp) / "modelgate.json"
     path.write_text(json.dumps(cfg), encoding="utf-8")
     p = subprocess.Popen([str(BIN), f"--config={path}", f"--port={port}"],
@@ -112,6 +114,103 @@ def stream_roundtrip(port, timeout=10):
         parts.append(block)
     c.close()
     return r.status, r.getheader("Content-Type"), first, b"".join(parts).decode(errors="replace")
+
+
+def protocol_edges():
+    """Validate bytes, settlement and no retry, not just downstream HTTP 200."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    import support as fixture
+
+    usage = b'{"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}}'
+    cases = {
+        'lf': b'data: ' + usage + b'\n\ndata: [DONE]\n\n',
+        'crlf': b'data: ' + usage + b'\r\n\r\ndata: [DONE]\r\n\r\n',
+        'multiline': b': comment\nevent: message\ndata: {"choices":[],\ndata: "usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}}\n\ndata: [DONE]\n\n',
+        'eof': b'data: ' + usage + b'\n\ndata: [DONE]',
+        'empty': b'\n\n: keepalive\n\ndata: ' + usage + b'\n\ndata: [DONE]\n\n',
+        'line_limit': b':' + b'x' * 65535 + b'\n\n' + b'data: ' + usage + b'\n\ndata: [DONE]\n\n',
+        'oversize': b'data: ' + b'x' * 65537 + b'\n\n',
+        'event_oversize': (b'data: ' + b'x' * 40000 + b'\n') * 2 + b'\n',
+        'false_done': b'data: [DONE]\ndata: extra\n\n',
+        'truncated': b'data: {"choices":[]}\n\n',
+        'bad_type': b'data: [DONE]\n\n',
+        'duplicate_type': b'data: [DONE]\n\n',
+    }
+
+    class Upstream(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        attempts = 0
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'{}')
+
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            case = req['test_case']
+            Upstream.attempts += 1
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream-invalid' if case == 'bad_type' else 'text/event-stream; charset=utf-8')
+            if case == 'duplicate_type':
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(cases[case])))
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.close_connection = True
+            try:
+                payload = cases[case]
+                # Byte fragments cut inside field names, CRLF and JSON. TCP may coalesce;
+                # the delayed split ensures at least the first JSON prefix is incomplete.
+                for part in (payload[:17], payload[17:31], payload[31:]):
+                    self.wfile.write(part)
+                    self.wfile.flush()
+                    time.sleep(.003)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    failures = []
+    try:
+        with tempfile.TemporaryDirectory(prefix='mg-sse-edges-') as tmp, fixture.Processes(tmp) as proc:
+            cfg = fixture.config(server.server_port, traffic={'retry_http_errors': True, 'circuit_failures': 100})
+            cfg['upstreams'].append({**cfg['upstreams'][0], 'name': 'up-b'})
+            gate, port = proc.gate(cfg)
+            def metric(name):
+                text = fixture.call(port, '/metrics', 'GET', key=fixture.ADMIN)[2].decode()
+                return float(next(line.split()[1] for line in text.splitlines() if line.startswith(name + ' ')))
+            for case, payload in cases.items():
+                try:
+                    attempts = Upstream.attempts
+                    used = metric('modelgate_usage_tokens_total')
+                    status, _, data = fixture.call(port, body=fixture.chat(stream=True, test_case=case))
+                    fixture.eventually(lambda: json.loads(fixture.call(port, '/admin/status', 'GET', key=fixture.ADMIN)[2])['traffic']['active_leases'] == 0)
+                    assert Upstream.attempts == attempts + 1, 'SSE request retried after commitment'
+                    if case in ('bad_type', 'duplicate_type'):
+                        assert status == 502 and b'UPSTREAM_PROTOCOL_ERROR' in data, (status, data)
+                    elif case in ('oversize', 'event_oversize', 'false_done', 'truncated'):
+                        assert status == 200 and b'event: error' in data, (status, data[-200:])
+                        assert metric('modelgate_usage_tokens_total') == used
+                    else:
+                        assert status == 200 and data == payload, (status, data)
+                        fixture.eventually(lambda: metric('modelgate_usage_tokens_total') == used + 7)
+                    print('sse_protocol_' + case + ': PASS bytes/usage/single-attempt/lease-release')
+                except AssertionError as exc:
+                    failures.append(case)
+                    print('sse_protocol_' + case + ': FAIL ' + str(exc))
+            assert not failures, failures
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
 
 
 def main():
@@ -201,9 +300,13 @@ def main():
         finally:
             stop(gate, echo)
 
+    protocol_edges()
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if "--protocol-only" in sys.argv:
+        protocol_edges()
+    else:
+        raise SystemExit(main())
 

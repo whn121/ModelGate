@@ -45,6 +45,6 @@ class TrafficController
     std::map<std::string, std::shared_ptr<Lease>> leases_;
     std::map<std::string, long long> seen_;
     std::atomic<long long> rpm_limited_{0}, tpm_limited_{0}, concurrency_limited_{0}, renew_failed_{0},
-        renew_skipped_{0}, release_failed_{0}, quota_faults_{0};
+        renew_skipped_{0}, release_failed_{0}, release_missing_{0}, quota_faults_{0};
 };
 } // namespace modelgate

@@ -122,3 +122,11 @@ TPM 桶容量=tpm、refill=tpm/60秒；单位固定为每 token=60000 credit，�
 配置按完整 Dynamic JSON 限制 2MiB，验证阶段额外留约 4KiB envelope 余量；超限写返回 400、版本不推进。已有超大快照须在升级前通过原控制面缩小/回滚，不能静默裁剪。JSON 快照为权威，实体表仅投影；直接改投影不会改变运行配置。
 
 Redis Cluster hash tag 仅保证脚本 key 同 slot；当前不支持 MOVED/ASK、Sentinel 自动发现或 Redis/MySQL TLS。Redis 数据丢失/主从切换可能重置桶或丢租约，不提供强一致计费与远端 fencing。
+
+## 性能冻结版本的审计运维
+
+默认 audit.queue/batch/shutdown_ms、WAL配置及MySQL持久性设置未放宽。普通Writer最多合并5ms并复用至多8个连接所属prepared INSERT；WAL路径仍先fdatasync后写DB、DB提交后checkpoint。多网关必须分别使用独立WAL目录，数据库可共享。
+
+同时监控 `modelgate_audit_generated_total/enqueued_total/queue_full_total`、`audit_write_success_total`、`audit_retry_dropped_total`、`audit_shutdown_dropped_total`、`audit_wal_append_dropped_total` 和WAL pending/sequence。HTTP QPS正常而审计queue持续上涨仍是过载。停止时若发生丢弃，日志输出 `audit_shutdown` 汇总，需与实际数据库request_id集合核对。不要把这些可解释计数当无损计费保证，也不要仅扩大队列来掩盖消费不足。
+
+本机临时MySQL测试使用32MiB buffer pool；历史跨场景累计表数据、binlog/redo fsync和主机磁盘调度会影响吞吐。实际部署应按数据工作集和磁盘能力配容量，不能直接照抄Mock QPS或关闭数据库刷盘来达标。最后一轮测量和冻结结论以 PERFORMANCE/FINAL_VALIDATION 顶部的本轮报告为准。

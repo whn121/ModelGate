@@ -13,6 +13,8 @@
 #include <unordered_map>
 namespace modelgate
 {
+class AsyncUpstreamStreams;
+struct UpstreamTimings;
 class ModelGateService
 {
   public:
@@ -20,6 +22,12 @@ class ModelGateService
     explicit ModelGateService(ModelGateConfig);
     ~ModelGateService();
     void StartHealthChecks();
+    // Set before accepting requests; provider must outlive request processing.
+    void SetPoolMetrics(std::function<std::string()> provider)
+    {
+        pool_metrics_ = std::move(provider);
+    }
+
     void Stop();
     void BeginStop()
     {
@@ -28,7 +36,8 @@ class ModelGateService
     }
     void Process(
         const HttpRequest &, Sink, std::function<void()> done,
-        std::function<bool()> alive = [] { return true; });
+        std::function<bool()> alive = [] { return true; },
+        Sink try_sink = {}, std::function<void()> abort_output = {});
     HttpResponse Handle(const HttpRequest &); // synchronous embedding entry using the same processor
   private:
     struct Snapshot
@@ -42,7 +51,20 @@ class ModelGateService
     ModelGateConfig initial_;
     TrafficController traffic_;
     Persistence persistence_;
+    // The pool owns admitted stream tasks and is destroyed before their counter.
+    std::atomic<int> stream_admission_inflight_{0};
+    std::atomic<unsigned long long> stream_admission_rejected_{0};
+    std::atomic<int> batch_admission_inflight_{0};
+    std::atomic<unsigned long long> batch_admission_rejected_{0}, batch_shared_rejected_{0};
     WorkThreadPool stream_pool_;
+    std::unique_ptr<WorkThreadPool> batch_pool_;
+    struct AsyncStream;
+    std::unique_ptr<AsyncUpstreamStreams> async_streams_;
+    std::function<std::string()> pool_metrics_;
+    DurationMetric queue_wait_, quota_acquire_, upstream_connect_, upstream_first_byte_, upstream_total_,
+        upstream_first_body_, response_enqueue_, quota_release_;
+    std::atomic<long long> latency_us_{0}, latency_count_{0};
+
     std::atomic<bool> stopping_{false}, stopped_{false};
     std::thread health_thread_, lease_thread_, config_thread_;
     std::mutex wait_mutex_, admin_mutex_, metrics_mutex_, auth_mutex_;
@@ -63,7 +85,7 @@ class ModelGateService
     std::map<long long, nlohmann::json> history_;
     std::atomic<long long> requests_{0}, success_{0}, failed_{0}, limited_{0}, cancelled_{0}, streams_{0},
         stream_active_{0}, upstream_requests_{0}, upstream_errors_{0}, active_{0}, audit_total_{0};
-    std::atomic<long long> upstream_latency_us_{0};
+    std::atomic<long long> upstream_latency_us_{0}, upstream_completed_{0};
     std::atomic<long long> usage_requests_{0}, prompt_tokens_{0}, completion_tokens_{0}, total_tokens_{0};
     std::shared_ptr<Snapshot> SnapshotNow() const;
     void Publish(const ModelGateConfig &, long long);
@@ -75,9 +97,12 @@ class ModelGateService
     HttpResponse Admin(const HttpRequest &, const std::shared_ptr<Snapshot> &);
     void Execute(const std::shared_ptr<RequestContext> &, const std::shared_ptr<Snapshot> &,
                  const std::shared_ptr<Lease> &, std::string, Sink, std::function<void()>);
+    bool StartAttempt(RequestContext &, const UpstreamConfig &, const Lease &);
+    void FinishAttempt(RequestContext &, int status, bool not_sent, bool usage_final);
+    void ObserveUpstream(const UpstreamTimings &, std::chrono::steady_clock::time_point start);
     void Finalize(const std::shared_ptr<RequestContext> &, const std::shared_ptr<Lease> &, int,
                   const std::string &);
     std::string MetricsText();
-    HttpResponse Error(int, const std::string &) const;
+    HttpResponse Error(int, const std::string &, const std::string &retry_after = {}) const;
 };
 } // namespace modelgate

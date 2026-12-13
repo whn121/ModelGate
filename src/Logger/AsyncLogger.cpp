@@ -20,6 +20,12 @@ AsyncLogger& AsyncLogger::instance()
     return logger;
 }
 
+bool AsyncLogger::enabled(Level level)
+{
+    // Runtime level is fixed before any server threads are started.
+    return static_cast<int>(level) >= Config::instance().log_level;
+}
+
 void AsyncLogger::log(Level level, const std::string& msg) 
 {
     if(static_cast<int>(level)<Config::instance().log_level)return;

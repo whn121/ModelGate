@@ -158,14 +158,14 @@ bool Connection::drainFrames()
             if (auto *request = std::any_cast<HttpRequest>(&task.message_))
                 request->received_at = firstByte_;
             if(taskInitializer_)taskInitializer_(task,peer_address_);
-            auto msg = task.message_;
+            auto msg = std::move(task.message_);
             auto handler = businessHandler_;          // 复制一份，避免成员被并发改
 
             // 用 weak_ptr 捕获：任务排队期间连接可以正常释放，
             // 执行时提升失败就跳过，不会把连接寿命拖到任务执行完
             std::weak_ptr<Connection> weakself = shared_from_this();
 
-            task.run_ = [weakself, msg, handler]()
+            task.run_ = [weakself, msg = std::move(msg), handler = std::move(handler)]()
             {
                 auto self = weakself.lock();
                 // 对象仍存活, 不代表链接仍允许启动新的业务处理
@@ -335,13 +335,18 @@ bool Connection::sendRaw(std::string data)
             if(loop_->isInLoopThread()) {
                 if(!ready()) { lock.unlock(); close(); return false; }
             }
-            else if (!outputCv_.wait_until(
-                         lock,
-                         std::min(deadline, std::chrono::steady_clock::now() +
-                                                std::chrono::milliseconds(outputTimeoutMs_)),
-                         ready))
+            else
             {
-                lock.unlock(); close(); return false;
+                if (!ready())
+                    Metrics::conn_send_budget_waits.fetch_add(1, std::memory_order_relaxed);
+                if (!outputCv_.wait_until(
+                        lock,
+                        std::min(deadline, std::chrono::steady_clock::now() +
+                                               std::chrono::milliseconds(outputTimeoutMs_)),
+                        ready))
+                {
+                    lock.unlock(); close(); return false;
+                }
             }
             if(!requestAlive())return false;
             if (std::chrono::steady_clock::now() >= deadline)
@@ -368,6 +373,48 @@ bool Connection::sendRaw(std::string data)
         pos+=n;
     }
     return isConnected();
+}
+bool Connection::trySendRaw(std::string data)
+{
+    const auto n = data.size();
+    {
+        std::lock_guard<std::mutex> lock(outputMutex_);
+        if (!requestAlive())
+            return false;
+        const auto stamp = responseDeadlineNs_.load();
+        if (stamp && std::chrono::steady_clock::now() >=
+                         std::chrono::steady_clock::time_point(std::chrono::nanoseconds(stamp)))
+            return false;
+        if (n > outputHigh_ || outstandingBytes_.load() > outputHigh_ - n)
+            return false;
+        auto current = outstandingBytes_.fetch_add(n) + n;
+        auto peak = Metrics::conn_max_send_queue_bytes.load();
+        while (current > peak && !Metrics::conn_max_send_queue_bytes.compare_exchange_weak(peak, current)) {}
+    }
+    pendingSendCallbacks_.fetch_add(1);
+    try
+    {
+        std::weak_ptr<Connection> weak = shared_from_this();
+        if (loop_->runInLoop([weak, part = std::move(data)]() mutable {
+                if (auto self = weak.lock())
+                {
+                    self->pendingSendCallbacks_.fetch_sub(1);
+                    self->enqueueEncoded(std::move(part));
+                }
+            }))
+            return true;
+    }
+    catch (...)
+    {
+        pendingSendCallbacks_.fetch_sub(1);
+        outstandingBytes_.fetch_sub(n);
+        outputCv_.notify_all();
+        throw;
+    }
+    pendingSendCallbacks_.fetch_sub(1);
+    outstandingBytes_.fetch_sub(n);
+    outputCv_.notify_all();
+    return false;
 }
 void Connection::finishResponse() {
     std::weak_ptr<Connection> weak=shared_from_this();

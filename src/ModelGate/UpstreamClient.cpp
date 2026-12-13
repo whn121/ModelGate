@@ -1,6 +1,12 @@
 #include "UpstreamClient.h"
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <list>
+#include <unordered_map>
+#include <thread>
 #include <cctype>
+#include <cstring>
 #include <curl/curl.h>
 #include <mutex>
 #include <stdexcept>
@@ -23,11 +29,18 @@ struct Transfer
     std::shared_ptr<RequestContext> request;
     UpstreamClient::HeaderSink header_sink;
     UpstreamClient::DataSink data_sink;
-    bool stream = false, committed = false, too_large = false, done = false,
-         callback_failed = false;
+    AsyncUpstreamStreams::BodySink async_sink;
+    bool replay_body = false;
+    std::chrono::steady_clock::time_point pause_since{};
+    std::atomic<long> *pauses = nullptr;
+    bool stream = false, committed = false, too_large = false, done = false, callback_failed = false,
+         type_seen = false;
     int status = 0;
     std::size_t max_bytes = 8 * 1024 * 1024, header_bytes = 0;
-    std::string body, type, retry_after, line;
+    std::string body, type, retry_after, line, event_data;
+    bool has_data = false;
+    std::chrono::steady_clock::time_point started;
+    double first_body = 0;
     ~Transfer()
     {
         if (curl)
@@ -81,7 +94,7 @@ void Usage(Transfer *t, const std::string &text)
         auto j = nlohmann::json::parse(text);
         if (!j.is_object() || !j.contains("usage") || !j["usage"].is_object())
             return;
-        auto u = j["usage"];
+        const auto &u = j["usage"];
         for (auto k : {"prompt_tokens", "completion_tokens", "total_tokens"})
             if (!u.contains(k) || !u[k].is_number_integer() || u[k].get<long long>() < 0 ||
                 u[k].get<long long>() > 1000000000LL)
@@ -96,6 +109,43 @@ void Usage(Transfer *t, const std::string &text)
     catch (...)
     {
     }
+}
+void Event(Transfer *t)
+{
+    if (!t->has_data)
+        return;
+    if (t->event_data == "[DONE]")
+        t->done = true;
+    else
+        Usage(t, t->event_data);
+    t->event_data.clear();
+    t->has_data = false;
+}
+bool Line(Transfer *t)
+{
+    auto &line = t->line;
+    if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+    if (line.empty())
+        Event(t);
+    else if (line == "data" || line.rfind("data:", 0) == 0)
+    {
+        std::size_t at = line == "data" ? line.size() : 5;
+        if (at < line.size() && line[at] == ' ')
+            ++at;
+        const auto size = line.size() - at;
+        if (size + (t->has_data ? 1 : 0) > 65536 - t->event_data.size())
+        {
+            t->too_large = true;
+            return false;
+        }
+        if (t->has_data)
+            t->event_data += '\n';
+        t->event_data.append(line, at, size);
+        t->has_data = true;
+    }
+    line.clear();
+    return true;
 }
 std::size_t Header(char *p, size_t size, size_t count, void *user)
 {
@@ -113,13 +163,14 @@ std::size_t Header(char *p, size_t size, size_t count, void *user)
             if (at != std::string::npos)
                 t->status = std::atoi(s.c_str() + at + 1);
             t->type.clear();
+            t->type_seen = false;
             t->retry_after.clear();
         }
         else if (s == "\r\n" || s == "\n")
         {
             if (t->stream && t->status >= 200 && t->status < 300 && !t->committed)
             {
-                if (Lower(t->type).rfind("text/event-stream", 0) != 0)
+                if (Lower(Trim(t->type.substr(0, t->type.find(';')))) != "text/event-stream")
                 {
                     t->callback_failed = true;
                     return 0;
@@ -137,7 +188,16 @@ std::size_t Header(char *p, size_t size, size_t count, void *user)
                 auto name = Lower(s.substr(0, at));
                 auto v = Trim(s.substr(at + 1));
                 if (name == "content-type")
+                {
+                    // Conflicting singleton media types are ambiguous; reject before commit.
+                    if (t->type_seen && Lower(t->type) != Lower(v))
+                    {
+                        t->callback_failed = true;
+                        return 0;
+                    }
+                    t->type_seen = true;
                     t->type = v;
+                }
                 else if (name == "retry-after" && !v.empty() && v.size() <= 64 &&
                          v.find_first_of("\r\n") == std::string::npos &&
                          (v.find_first_not_of("0123456789") == std::string::npos ||
@@ -161,35 +221,51 @@ std::size_t Body(char *p, size_t size, size_t count, void *user)
     {
         if (Cancelled(t))
             return 0;
+        if (n && t->first_body == 0)
+            t->first_body =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t->started).count();
         if (t->stream && t->committed)
         {
-            // Parse only bounded SSE lines to capture final usage and DONE. No output retention.
-            for (size_t i = 0; i < n; ++i)
+            // Bounded data-event observation for usage/DONE; forward original bytes unchanged.
+            const char *cursor = p;
+            const char *end = p + n;
+            while (!t->replay_body && cursor != end)
             {
-                if (p[i] == '\n')
+                const auto *newline = static_cast<const char *>(std::memchr(cursor, '\n', end - cursor));
+                const auto length = static_cast<std::size_t>((newline ? newline : end) - cursor);
+                if (length > 65536 - t->line.size())
                 {
-                    auto l = Trim(t->line);
-                    if (l.rfind("data:", 0) == 0)
-                    {
-                        auto d = Trim(l.substr(5));
-                        if (d == "[DONE]")
-                            t->done = true;
-                        else
-                            Usage(t, d);
-                    }
-                    t->line.clear();
+                    t->too_large = true;
+                    return 0;
                 }
-                else
+                t->line.append(cursor, length);
+                if (!newline)
+                    break;
+                if (!Line(t))
+                    return 0;
+                cursor = newline + 1;
+            }
+            if (t->async_sink)
+            {
+                switch (t->async_sink(p, n))
                 {
-                    if (t->line.size() >= 65536)
+                case AsyncUpstreamStreams::Write::Pause:
+                    // libcurl replays this write on resume. Never parse events/usage twice.
+                    if (!t->replay_body)
                     {
-                        t->too_large = true;
-                        return 0;
+                        t->pause_since = std::chrono::steady_clock::now();
+                        ++*t->pauses;
                     }
-                    t->line += p[i];
+                    t->replay_body = true;
+                    return CURL_WRITEFUNC_PAUSE;
+                case AsyncUpstreamStreams::Write::Abort:
+                    return 0;
+                case AsyncUpstreamStreams::Write::Accepted:
+                    t->replay_body = false;
+                    break;
                 }
             }
-            if (!t->data_sink(p, n))
+            else if (!t->data_sink(p, n))
                 return 0;
             return n;
         }
@@ -279,9 +355,47 @@ std::string Error(Transfer &t, CURLcode c)
         return "UPSTREAM_PROTOCOL_ERROR";
     return t.committed ? "STREAM_ABORTED_AFTER_BYTES" : "UPSTREAM_CONNECT_ERROR";
 }
+UpstreamTimings Timings(Transfer &t)
+{
+    UpstreamTimings result;
+    curl_easy_getinfo(t.curl, CURLINFO_CONNECT_TIME, &result.connect);
+    curl_easy_getinfo(t.curl, CURLINFO_STARTTRANSFER_TIME, &result.first_byte);
+    curl_easy_getinfo(t.curl, CURLINFO_TOTAL_TIME, &result.total);
+    result.first_body = t.first_body;
+    return result;
+}
 bool Safe(CURLcode c)
 {
     return c == CURLE_COULDNT_CONNECT || c == CURLE_COULDNT_RESOLVE_HOST || c == CURLE_COULDNT_RESOLVE_PROXY;
+}
+StreamResult FinishStream(Transfer &t, CURLcode rc)
+{
+    StreamResult r;
+    r.timings = Timings(t);
+    r.status = t.status;
+    r.body = std::move(t.body);
+    r.retry_after = t.retry_after;
+    if (rc != CURLE_OK)
+    {
+        r.error = Error(t, rc);
+        r.safe_retry = Safe(rc);
+        return r;
+    }
+    // Provider tolerance: observe a final unterminated data line only after clean HTTP EOF.
+    // A curl transport failure must remain a failure even if DONE was seen earlier.
+    if (t.committed)
+    {
+        if (!t.line.empty() && !Line(&t))
+        {
+            r.error = "UPSTREAM_RESPONSE_TOO_LARGE";
+            return r;
+        }
+        Event(&t);
+    }
+    r.ok = t.status >= 200 && t.status < 300 && t.committed && t.done;
+    if (!r.ok)
+        r.error = t.committed ? "STREAM_TRUNCATED" : "UPSTREAM_NON_2XX";
+    return r;
 }
 } // namespace
 UpstreamResponse UpstreamClient::Complete(const UpstreamConfig &u, const std::string &body,
@@ -298,7 +412,9 @@ UpstreamResponse UpstreamClient::Complete(const UpstreamConfig &u, const std::st
             r.error = "UPSTREAM_CREDENTIAL_OR_INIT_ERROR";
             return r;
         }
+        t.started = std::chrono::steady_clock::now();
         const auto rc = curl_easy_perform(t.curl);
+        r.timings = Timings(t);
         r.status = t.status;
         r.retry_after = t.retry_after;
         if (rc != CURLE_OK)
@@ -350,24 +466,278 @@ StreamResult UpstreamClient::Stream(const UpstreamConfig &u, const std::string &
             r.error = "UPSTREAM_CREDENTIAL_OR_INIT_ERROR";
             return r;
         }
+        t.started = std::chrono::steady_clock::now();
         const auto rc = curl_easy_perform(t.curl);
-        r.status = t.status;
-        r.body = std::move(t.body);
-        r.retry_after = t.retry_after;
-        if (rc != CURLE_OK)
-        {
-            r.error = Error(t, rc);
-            r.safe_retry = Safe(rc);
-            return r;
-        }
-        r.ok = t.status >= 200 && t.status < 300 && t.committed && t.done;
-        if (!r.ok)
-            r.error = t.committed ? "STREAM_TRUNCATED" : "UPSTREAM_NON_2XX";
+        return FinishStream(t, rc);
     }
     catch (...)
     {
         r.error = "UPSTREAM_INTERNAL_ERROR";
     }
     return r;
+}
+struct AsyncUpstreamStreams::Impl
+{
+    using Clock = std::chrono::steady_clock;
+    struct Job
+    {
+        Transfer transfer;
+        UpstreamConfig upstream;
+        std::string body;
+        Completion complete;
+        StreamResult result;
+        int pause_timeout_ms = 0;
+        Clock::time_point next_resume{};
+    };
+    // Moving list nodes between reactor and finisher does not allocate on cleanup.
+    using Jobs = std::list<std::unique_ptr<Job>>;
+    std::mutex mutex;
+    std::condition_variable incoming_cv, completed_cv;
+    Jobs incoming, completed;
+    std::atomic<bool> closing{false};
+    bool reactor_done = false;
+    std::atomic<long> active{0}, pauses{0};
+    CURLM *multi = nullptr;
+    std::thread reactor, finisher;
+
+    Impl()
+    {
+        Init();
+        if (!(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_ASYNCHDNS))
+            throw std::runtime_error("STREAM_ASYNC_REQUIRES_ASYNC_DNS");
+        multi = curl_multi_init();
+        if (!multi)
+            throw std::runtime_error("CURL_MULTI_INIT_FAILED");
+        try
+        {
+            finisher = std::thread([this] { Finish(); });
+            reactor = std::thread([this] { Run(); });
+        }
+        catch (...)
+        {
+            Stop();
+            curl_multi_cleanup(multi);
+            throw;
+        }
+    }
+    ~Impl()
+    {
+        Stop();
+        curl_multi_cleanup(multi);
+    }
+    void Stop()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            closing = true;
+        }
+        incoming_cv.notify_one();
+        curl_multi_wakeup(multi);
+        if (reactor.joinable())
+            reactor.join();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            reactor_done = true;
+        }
+        completed_cv.notify_all();
+        if (finisher.joinable())
+            finisher.join();
+    }
+    void Publish(Jobs &from, Jobs::iterator it, StreamResult result)
+    {
+        (*it)->result = std::move(result);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            completed.splice(completed.end(), from, it);
+        }
+        completed_cv.notify_one();
+    }
+    void Finish()
+    {
+        for (;;)
+        {
+            std::unique_ptr<Job> job;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                completed_cv.wait(lock, [&] { return reactor_done || !completed.empty(); });
+                if (completed.empty())
+                    return;
+                job = std::move(completed.front());
+                completed.pop_front();
+            }
+            // Redis/audit and final downstream writes may block; never do those on the reactor.
+            // Easy handles are already detached. Dispose of curl state before invoking user code.
+            auto done = std::move(job->complete);
+            auto result = std::move(job->result);
+            job.reset();
+            try { done(std::move(result)); } catch (...) {}
+        }
+    }
+    void Run()
+    {
+        Jobs work, to_start;
+        std::unordered_map<CURL *, Jobs::iterator> handles;
+        const auto detach = [&](Jobs::iterator it, CURLcode rc, const char *reason = nullptr)
+        {
+            auto &t = (*it)->transfer;
+            StreamResult result;
+            try { result = FinishStream(t, rc); }
+            catch (...) { result.error = "UPSTREAM_INTERNAL_ERROR"; }
+            if (reason)
+                result.error = reason;
+            curl_multi_remove_handle(multi, t.curl);
+            handles.erase(t.curl);
+            curl_easy_cleanup(t.curl);
+            t.curl = nullptr;
+            --active;
+            Publish(work, it, std::move(result));
+        };
+        for (;;)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                to_start.splice(to_start.end(), incoming);
+            }
+            while (!to_start.empty())
+            {
+                auto it = to_start.begin();
+                auto &job = **it;
+                auto &t = job.transfer;
+                StreamResult failed;
+                try
+                {
+                    if (closing || Cancelled(&t))
+                        failed.error = (closing || t.request->cancelled) ? "REQUEST_CANCELLED" : "UPSTREAM_TIMEOUT";
+                    else if (!Setup(t, job.upstream, "/chat/completions", &job.body))
+                        failed.error = "UPSTREAM_CREDENTIAL_OR_INIT_ERROR";
+                    else
+                    {
+                        // Bound curl's own buffering when a downstream pauses. No HTTP/2 multiplexing here.
+                        curl_easy_setopt(t.curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+                        t.started = Clock::now();
+                        handles.emplace(t.curl, it);
+                        if (curl_multi_add_handle(multi, t.curl) == CURLM_OK)
+                        {
+                            work.splice(work.end(), to_start, it);
+                            ++active;
+                            continue;
+                        }
+                        handles.erase(t.curl);
+                        failed.error = "UPSTREAM_MULTI_ERROR";
+                    }
+                }
+                catch (...) { failed.error = "UPSTREAM_INTERNAL_ERROR"; }
+                if (t.curl)
+                {
+                    curl_easy_cleanup(t.curl);
+                    t.curl = nullptr;
+                }
+                Publish(to_start, it, std::move(failed));
+            }
+            if (closing)
+            {
+                while (!work.empty())
+                    detach(work.begin(), CURLE_ABORTED_BY_CALLBACK, "REQUEST_CANCELLED");
+                // A submission accepted immediately before Stop might not have been spliced yet.
+                std::lock_guard<std::mutex> lock(mutex);
+                if (incoming.empty())
+                    break;
+                continue;
+            }
+            const auto collect = [&]
+            {
+                int left = 0;
+                while (auto *msg = curl_multi_info_read(multi, &left))
+                    if (msg->msg == CURLMSG_DONE)
+                    {
+                        const auto found = handles.find(msg->easy_handle);
+                        if (found != handles.end())
+                            detach(found->second, msg->data.result);
+                    }
+            };
+            const auto now = Clock::now();
+            int wait_ms = 50; // Deadline/disconnect checks even when no upstream data is arriving.
+            bool paused = false;
+            for (auto it = work.begin(); it != work.end();)
+            {
+                auto current = it++;
+                auto &job = **current;
+                auto &t = job.transfer;
+                bool cancelled = false;
+                try { cancelled = Cancelled(&t); } catch (...) { cancelled = true; }
+                if (cancelled)
+                    detach(current, CURLE_ABORTED_BY_CALLBACK);
+                else if (t.replay_body)
+                {
+                    paused = true;
+                    wait_ms = 20;
+                    if (now - t.pause_since >= std::chrono::milliseconds(job.pause_timeout_ms))
+                        detach(current, CURLE_WRITE_ERROR, "SLOW_CLIENT_TIMEOUT");
+                    else if (now >= job.next_resume)
+                    {
+                        job.next_resume = now + std::chrono::milliseconds(20);
+                        if (curl_easy_pause(t.curl, CURLPAUSE_CONT) != CURLE_OK)
+                            detach(current, CURLE_WRITE_ERROR);
+                    }
+                }
+            }
+            int running = 0;
+            const auto rc = curl_multi_perform(multi, &running);
+            collect();
+            if (rc != CURLM_OK || curl_multi_poll(multi, nullptr, 0, wait_ms, nullptr) != CURLM_OK)
+            {
+                while (!work.empty())
+                    detach(work.begin(), CURLE_FAILED_INIT, "UPSTREAM_MULTI_ERROR");
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            else if (paused)
+            {
+                // A paused easy handle can make curl's poll return repeatedly without
+                // forward progress. Bound the polling rate without delaying new jobs.
+                const auto earliest = now + std::chrono::milliseconds(1);
+                if (Clock::now() < earliest)
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    incoming_cv.wait_until(lock, earliest, [&] { return closing || !incoming.empty(); });
+                }
+            }
+        }
+    }
+};
+AsyncUpstreamStreams::AsyncUpstreamStreams() : impl_(std::make_unique<Impl>()) {}
+AsyncUpstreamStreams::~AsyncUpstreamStreams() = default;
+bool AsyncUpstreamStreams::Submit(UpstreamConfig upstream, const std::string &body,
+                                   UpstreamClient::HeaderSink header, BodySink data, Completion done,
+                                   std::shared_ptr<RequestContext> ctx, std::size_t max, int pause_timeout_ms)
+{
+    auto job = std::make_unique<Impl::Job>();
+    auto &t = job->transfer;
+    job->upstream = std::move(upstream);
+    job->body = body;
+    job->complete = std::move(done);
+    job->pause_timeout_ms = pause_timeout_ms;
+    t.request = std::move(ctx);
+    t.stream = true;
+    t.max_bytes = max;
+    t.header_sink = std::move(header);
+    t.async_sink = std::move(data);
+    t.pauses = &impl_->pauses;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->closing)
+            return false;
+        impl_->incoming.push_back(std::move(job));
+    }
+    impl_->incoming_cv.notify_one();
+    curl_multi_wakeup(impl_->multi);
+    return true;
+}
+void AsyncUpstreamStreams::Stop() { impl_->Stop(); }
+long AsyncUpstreamStreams::Active() const { return impl_->active.load(); }
+long AsyncUpstreamStreams::Pauses() const { return impl_->pauses.load(); }
+std::size_t AsyncUpstreamStreams::PendingCompletions() const
+{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->completed.size();
 }
 } // namespace modelgate

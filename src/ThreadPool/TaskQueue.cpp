@@ -15,6 +15,8 @@ TaskQueue::PushResult TaskQueue::tryPush(Task &&task)
         if (queue_.size() >= max_size_)
             return PushResult::Full;
         queue_.push_back(std::move(task));
+        if (queue_.size() > peak_)
+            peak_ = queue_.size();
     }
     cv_.notify_one();
     return PushResult::Success;
@@ -50,4 +52,10 @@ void TaskQueue::stop()
         stopped_ = true;
     }
     cv_.notify_all();
+}
+
+TaskQueue::Statistics TaskQueue::statistics() const
+{
+    std::lock_guard<std::mutex> g(mutex_);
+    return {queue_.size(), max_size_, peak_};
 }

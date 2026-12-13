@@ -35,6 +35,6 @@ class RedisPool
     std::condition_variable available_;
     std::deque<double> waits_, operations_;
     std::atomic<long long> errors_{0}, timeouts_{0}, commands_{0}, wait_us_{0}, operation_us_{0},
-        reconnects_{0};
+        reconnects_{0}, wait_count_{0}, operation_count_{0};
 };
 } // namespace modelgate

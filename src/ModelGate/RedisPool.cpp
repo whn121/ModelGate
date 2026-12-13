@@ -116,6 +116,7 @@ std::size_t RedisPool::Borrow(std::string &error, Deadline deadline)
         lock, std::min(deadline, start + std::chrono::milliseconds(config_.pool_wait_ms)), ready);
     auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
     wait_us_ += us;
+    ++wait_count_;
     Sample(us, true);
     if (!ok || Clock::now() >= deadline)
     {
@@ -219,6 +220,7 @@ std::vector<redisReply *> RedisPool::Pipeline(const std::vector<std::vector<std:
     }
     auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
     operation_us_ += us;
+    ++operation_count_;
     commands_ += commands.size();
     Sample(us, false);
     if (!ok || replies.size() != commands.size())
@@ -255,7 +257,9 @@ nlohmann::json RedisPool::Stats() const
                         {"redis_errors_total", errors_.load()},
                         {"redis_operations_total", commands_.load()},
                         {"redis_pool_wait_seconds_sum", wait_us_.load() / 1e6},
+                        {"redis_pool_wait_seconds_count", wait_count_.load()},
                         {"redis_operation_seconds_sum", operation_us_.load() / 1e6},
+                        {"redis_operation_seconds_count", operation_count_.load()},
                         {"redis_reconnects_total", reconnects_.load()}};
     std::lock_guard<std::mutex> g(samples_mutex_);
     for (bool wait : {true, false})
