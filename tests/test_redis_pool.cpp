@@ -7,6 +7,60 @@
 #include <iostream>
 #include <thread>
 using namespace modelgate;
+static void CheckPartialPipeline(const ModelGateConfig::Redis &c)
+{
+    RedisPool pool(c);
+    std::string error;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    auto replies = pool.Pipeline({{"PING"}, {"BLPOP", c.prefix + ":empty", "1"}, {"PING"}}, error, deadline);
+    assert(error == "REDIS_DEADLINE");
+    assert(replies.size() == 1 && replies.front()->type == REDIS_REPLY_STATUS);
+    assert(std::string(replies.front()->str) == "PONG");
+    freeReplyObject(replies.front());
+    // The incomplete exchange cannot leave stale replies for the next borrower.
+    auto *reply = pool.Command({"ECHO", "fresh"}, error);
+    assert(reply && reply->type == REDIS_REPLY_STRING && std::string(reply->str) == "fresh");
+    freeReplyObject(reply);
+}
+static void CheckRenewalIsolation(ModelGateConfig c)
+{
+    c.redis.prefix += ":renew-isolation";
+    TrafficController traffic(c);
+    RedisPool redis(c.redis);
+    std::string error;
+    std::vector<std::shared_ptr<RequestContext>> contexts;
+    std::vector<std::shared_ptr<Lease>> leases;
+    for (const char *id : {"a", "b", "c"})
+    {
+        auto ctx = std::make_shared<RequestContext>();
+        ctx->request_id = id;
+        ctx->agent_id = "a";
+        ctx->model = "m";
+        std::shared_ptr<Lease> lease;
+        assert(traffic.Acquire(ctx, {}, {}, 0, lease, error, {}));
+        contexts.push_back(ctx);
+        leases.push_back(lease);
+    }
+    const auto key = c.redis.prefix + ":{quota}:lease:b";
+    // A command-level Lua error must not invalidate the adjacent renewals.
+    auto *reply = redis.Command({"DEL", key}, error);
+    assert(reply && reply->integer == 1);
+    freeReplyObject(reply);
+    reply = redis.Command({"HSET", key, "type", "fixture"}, error);
+    assert(reply && reply->integer == 1);
+    freeReplyObject(reply);
+    traffic.Renew();
+    std::cout << "RENEWAL_ISOLATION " << contexts[0]->cancelled << ' ' << contexts[1]->cancelled
+              << ' ' << contexts[2]->cancelled << ' ' << traffic.Stats().dump() << std::endl;
+    assert(!contexts[0]->cancelled && contexts[1]->cancelled && !contexts[2]->cancelled);
+    assert(traffic.Stats()["lease_renew_failed_total"] == 1);
+    reply = redis.Command({"DEL", key}, error);
+    assert(reply && reply->integer == 1);
+    freeReplyObject(reply);
+    for (const auto &lease : leases)
+        traffic.Release(lease);
+    assert(traffic.Stats()["active_leases"] == 0);
+}
 int main()
 {
     const char *port = std::getenv("MODELGATE_TEST_REDIS_PORT");
@@ -73,15 +127,19 @@ int main()
         wall_before = wall_now;
         previous = now;
         controller.Renew();
-        if (!reported_loss && std::any_of(contexts.begin(), contexts.end(), [](const auto &ctx) { return ctx->cancelled.load(); }))
+        const auto lost = std::find_if(contexts.begin(), contexts.end(),
+                                       [](const auto &ctx) { return ctx->cancelled.load(); });
+        if (!reported_loss && lost != contexts.end())
         {
             reported_loss = true;
+            const auto &lease = leases[lost - contexts.begin()];
             RedisPool inspect(c.redis);
-            const std::vector<std::vector<std::string>> diagnostic = {
-                {"TIME"}, {"PTTL", c.redis.prefix + ":{quota}:lease:" + leases.front()->id},
-                {"ZSCORE", leases.front()->scopes.front() + ":leases", leases.front()->id}};
+            std::vector<std::vector<std::string>> diagnostic = {
+                {"TIME"}, {"PTTL", c.redis.prefix + ":{quota}:lease:" + lease->id}};
+            for (const auto &scope : lease->scopes)
+                diagnostic.push_back({"ZSCORE", scope + ":leases", lease->id});
             std::cout << "FIRST_LEASE_LOSS wall_ms=" << UnixMillis() << " steady_remaining_ms="
-                      << std::chrono::duration_cast<std::chrono::milliseconds>(leases.front()->valid_until - std::chrono::steady_clock::now()).count()
+                      << std::chrono::duration_cast<std::chrono::milliseconds>(lease->valid_until - std::chrono::steady_clock::now()).count()
                       << " max_clock_step_ms=" << max_clock_step_ms;
             for (const auto &command : diagnostic)
             {
@@ -144,4 +202,7 @@ int main()
         assert(r && r->integer == 0);
         freeReplyObject(r);
     }
+    c.redis.pool_size = 1;
+    CheckPartialPipeline(c.redis);
+    CheckRenewalIsolation(c);
 }

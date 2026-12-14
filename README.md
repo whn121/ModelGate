@@ -47,5 +47,6 @@ python3 -B tests/gateway_capacity.py --binary build/modelgate --output build/cap
 
 - 下游只支持 HTTP/1.x、`Content-Length` 请求和短连接；TLS 由部署层终止。
 - 离线并发保留不等于端到端优先级，也不隔离全局 RPM/TPM。Token 预留不是 tokenizer 硬上限。
+- Redis 续租按单条回复确认；未确认的租约不继续使用。批次误取消已修复，[历史短租约偶发失效仍未定位](docs/GATEWAY_VALIDATION.md#续租和完成队列复核)。
 - WAL 不让 HTTP 响应等待刷盘。崩溃可能丢失仍在内存队列里的终态；不能把本地用量汇总当成供应商账单。
 - 容量与故障数字来自受控实验，不代表生产 SLO，也不覆盖真实断电或跨机部署。

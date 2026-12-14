@@ -15,6 +15,8 @@ class RedisPool
     explicit RedisPool(ModelGateConfig::Redis);
     ~RedisPool();
     redisReply *Command(const std::vector<std::string> &, std::string &error, Deadline = Deadline::max());
+    // Ordered replies (including command errors); an incomplete exchange returns the received prefix.
+    // The caller owns every returned reply. A nonempty error does not invalidate the prefix.
     std::vector<redisReply *> Pipeline(const std::vector<std::vector<std::string>> &, std::string &error,
                                        Deadline = Deadline::max());
     nlohmann::json Stats() const;

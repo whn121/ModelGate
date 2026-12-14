@@ -186,9 +186,10 @@ std::vector<redisReply *> RedisPool::Pipeline(const std::vector<std::vector<std:
     auto &slot = slots_[index];
     auto start = Clock::now();
     std::vector<redisReply *> replies;
-    bool ok = false;
+    bool ok = false, command_error = false;
     try
     {
+        replies.reserve(commands.size());
         const auto operation_deadline =
             std::min(deadline, start + std::chrono::milliseconds(config_.timeout_ms));
         ok = Connect(slot, operation_deadline);
@@ -210,8 +211,7 @@ std::vector<redisReply *> RedisPool::Pipeline(const std::vector<std::vector<std:
                     break;
                 }
                 replies.push_back(reply);
-                if (reply->type == REDIS_REPLY_ERROR)
-                    ok = false;
+                command_error |= reply->type == REDIS_REPLY_ERROR;
             }
     }
     catch (...)
@@ -223,25 +223,32 @@ std::vector<redisReply *> RedisPool::Pipeline(const std::vector<std::vector<std:
     ++operation_count_;
     commands_ += commands.size();
     Sample(us, false);
-    if (!ok || replies.size() != commands.size())
+    const bool incomplete = !ok || replies.size() != commands.size();
+    if (incomplete || command_error)
     {
-        for (auto *r : replies)
-            freeReplyObject(r);
-        replies.clear();
         ++errors_;
         error = Clock::now() >= deadline ? "REDIS_DEADLINE" : "REDIS_UNAVAILABLE";
-        if (slot.context)
-        {
-            redisFree(slot.context);
-            slot.context = nullptr;
-        }
+    }
+    // Only a complete reply sequence leaves the socket aligned for another borrower.
+    if (incomplete && slot.context)
+    {
+        redisFree(slot.context);
+        slot.context = nullptr;
     }
     return replies;
 }
 redisReply *RedisPool::Command(const std::vector<std::string> &args, std::string &error, Deadline deadline)
 {
-    auto r = Pipeline({args}, error, deadline);
-    return r.empty() ? nullptr : r.front();
+    auto replies = Pipeline({args}, error, deadline);
+    if (replies.empty())
+        return nullptr;
+    auto *reply = replies.front();
+    if (!error.empty())
+    {
+        freeReplyObject(reply);
+        return nullptr;
+    }
+    return reply;
 }
 nlohmann::json RedisPool::Stats() const
 {

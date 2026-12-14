@@ -125,6 +125,8 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
         return false;
     }
     l->valid_until = started + std::chrono::milliseconds(config_.redis.lease_ms);
+    const auto until_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(l->valid_until.time_since_epoch()).count();
     const std::string p = config_.redis.prefix + ":{quota}:";
     l->scopes = {p + "global", p + "agent:" + Digest(ctx->agent_id),
                  p + "model:" + Digest(ctx->agent_id + "\n" + ctx->model)};
@@ -262,15 +264,16 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
             b.leases[l->id] = now + config_.redis.lease_ms;
         }
         seen_[l->id] = now + std::max(60000, config_.redis.lease_ms);
+        ctx->lease_until_ns = until_ns;
         leases_[l->id] = l;
     }
     if (config_.redis.enabled)
     {
+        // Initialize the context before Renew can see the lease in its snapshot.
         std::lock_guard<std::mutex> g(mutex_);
+        ctx->lease_until_ns = until_ns;
         leases_[l->id] = l;
     }
-    ctx->lease_until_ns =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(l->valid_until.time_since_epoch()).count();
     out = l;
     error.clear();
     return true;
@@ -398,8 +401,10 @@ void TrafficController::Renew()
             bool ok = true;
             auto &l = selected[i];
             if (config_.redis.enabled)
-                ok =
-                    i < replies.size() && replies[i]->type == REDIS_REPLY_INTEGER && replies[i]->integer == 1;
+            {
+                // Trust only this lease's acknowledged renewal, even if another command failed.
+                ok = i < replies.size() && replies[i]->type == REDIS_REPLY_INTEGER && replies[i]->integer == 1;
+            }
             else
             {
                 std::lock_guard<std::mutex> g(mutex_);
