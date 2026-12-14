@@ -1,5 +1,11 @@
 # 网关验收：过载、取消和账本恢复
 
+## 多模型轮询与真实上游路由复核（2026-12-14）
+
+- `UpstreamRegistry::Pick` 原先让所有模型共用轮询游标。两个模型各有两个健康端点、交替请求 A/B 时，修复前连续四组都是 `a1 b2`；修复后依次是 `a1 b1`、`a2 b2`、`a1 b1`、`a2 b2`。`tests/test_router.cpp` 保留这个回归，并检查健康和故障重试排除规则。
+- 在 WSL 的独立 Release 构建中启用 `MODELGATE_REAL_MODEL_TEST`，**29/29** 通过。`tests/real_model.py` 启动同一份 Qwen2.5-0.5B GGUF 的两个本机 llama.cpp 进程：配置禁用后 JSON 和完整 SSE 都走剩余端点，回滚后两个端点恢复可选；仍检查进程故障和客户端断开。`real_model_tenant` 另外核对了在线/离线 JSON/SSE 的 MySQL 用量，四个样本合计 160 tokens。这验证的是网关路由与用量记录，不是双引擎兼容、模型部署或计费准确度。
+- 独立 ASan/UBSan 构建定向通过 **3/3**：`router`、`integration_stream_async_protocol`、`integration_failover`。本轮未重测吞吐或 TSan；历史数据和限制见下文。原始日志、最小复现和发布测试二进制指纹保留在本机忽略目录 `build/local-evidence/routing-closeout/`。
+
 ## 续租和完成队列复核
 
 本轮基线：WSL 真实仓库 `main` 的 `b021b14`。只修改 Redis 回复处理、租约初始化顺序及对应测试；下文其他章节保留上一轮网关交付的结果。
@@ -21,6 +27,27 @@
 `AsyncUpstreamStreams::Impl::Run` 持有 CURLM，先摘掉 easy handle 再把 Job 交给 Finisher；`AsyncStream::Complete/Finish` 才处理重试、终态、租约、审计和归还许可。停机先停止并排空异步流，再停持久化。当前短流样本没有显示需要并行化 Finisher；`AsyncStream` 已集中一次流的快照、租约、许可和回调，保留原边界。串行健康探测、同步 curl 连接复用、JSON/请求体复制和审计 Writer 没有新的热点证据，不改。
 
 Release 全套 27/27；ASan/UBSan 定向 8/8；Redis 用例在 TSan 默认环境因地址映射未能运行，使用 `setarch x86_64 -R` 后定向用例通过。Redis 复现入口为 `ctest --test-dir build --output-on-failure -R '^integration_round2$'`。本机原始记录和临时探针保留在 `build/local-evidence/lease-final-review/`。
+
+## 复测：100/s 档、TSan 和审计边界
+
+同一 `3369863` Release 二进制，两副本网关、本地 Mock 和 Redis，MySQL 关闭；每种配置跑 2.5 秒 × 3 轮，种子 `411/412/413`。离线共享并发上限始终为 4，每轮核对背景流准入、发生器派发和请求完整性。首先只改普通 worker，再固定 4 worker/副本单独对照共享配额。沿用完整率 ≥99%、首内容事件 P99 ≤100 ms 和派发 P99 ≤20 ms 的验收线。
+
+| 对照 | 在线档（JSON、SSE 各自） | worker/副本 | 共享总槽位 | JSON 完整 | SSE 完整 | 达标轮数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| worker 配对 | 75/s | 2 | 8 | 564/564 | 564/564 | 3/3 |
+| worker 配对 | 75/s | 4 | 8 | 564/564 | 564/564 | 3/3 |
+| worker 配对 | 100/s | 2 | 8 | 702/750 | 689/750 | 0/3 |
+| worker 配对 | 100/s | 4 | 8 | 744/750 | 747/750 | 2/3 |
+| 槽位配对 | 100/s | 4 | 8 | 745/750 | 749/750 | 3/3，有拒绝 |
+| 槽位配对 | 100/s | 4 | 10 | 750/750 | 750/750 | 3/3，无拒绝 |
+
+在这些样本里，增加 worker 能减少但不能消除 `CONCURRENCY_LIMIT`；总槽位 8 在两次对照中都有拒绝，达标也不等于请求全完成。总槽位 10 允许更多实际在途上游请求；这是提高治理额度后的本机工作点，不是同配额提速。未变更默认配置，不向其他模型、负载或机器外推。历史 JSON64 的 `2327.68` 和 `2472.82 QPS` 是另一负载、不同运行窗口，不能拿此结果证明吞吐全面恢复。
+
+Redis 定向 TSan 复跑：默认配置 3 次均未完成（一次 `unexpected memory mapping`、两次 `SIGSEGV` 无诊断，不把后两次也断言为同一原因）；`setarch x86_64 -R` 下 3/3 通过。原 1200 ms 断言保留，历史偶发原因仍未知；这不是全套 TSan 或无数据竞争的证明。
+
+`wal_format` 和 `integration_audit_pressure` 本次 2/2。禁用 WAL、锁住审计表且压满有界队列：300 个 HTTP 请求成功，后端账目上 273 条未能入队、11 条重试放弃、16 条停机超预算，全部可计数，不等于零丢失。另一个开启 WAL 的 MySQL 中断场景，1200 条记录已 durable，恢复后审计 ID 集合完整、usage 行数为 1200。本次只核对故障窗口，不把 HTTP 响应改成持久化确认，也不承诺财务级计费。
+
+本机原始记录和配对运行脚本：`build/local-evidence/capacity-tsan-audit-recheck/`。公开的固定种子负载和判定保留在 `tests/gateway_capacity.py`。
 
 ## 源码核对
 

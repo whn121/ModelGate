@@ -36,6 +36,18 @@ python3 -B scripts/demo_real_model.py --with-databases --output /tmp/modelgate-d
 
 功能收口阶段记录见 [FINAL_VALIDATION.md](FINAL_VALIDATION.md)，清理后的重跑见 [CLEANUP.md](CLEANUP.md)。0.5B CPU 模型的回答质量和缓存/延迟不能外推生产容量。
 
+## 端点禁用与配置回滚验收
+
+`real_model` 会启动两个本机 llama.cpp 进程，验证版本化禁用后的 JSON/SSE 只走剩余端点，回滚后两个端点恢复可选；另验证进程退出后的健康摘除。这个用例用同一份 GGUF 的两个进程，不是双引擎兼容或灰度发布测试：
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMODELGATE_REAL_MODEL_TEST=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure -R '^real_model$'
+```
+
+沿用上方 `MODELGATE_LLAMA_SERVER` 和 `MODELGATE_GGUF`。动态注册演示仍用 `demo_real_model.py`，不要把它与该回归的初始双端点配置混为一谈。
+
 ## 失败恢复
 
 - 启动失败：确认二进制和 GGUF 路径、系统运行库、`llama-server --help`；脚本错误时输出模型日志末尾，不输出密钥。

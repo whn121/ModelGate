@@ -1,53 +1,37 @@
-# ModelGate 项目展示
+# ModelGate 项目讲解
 
-**C++17 模型 API 网关**：业务 Agent 通过一套 OpenAI-compatible API 接入逻辑模型，网关统一身份、模型 ACL、流量预算、上游故障隔离、usage 和审计。它解决多调用方直接持有供应商密钥、各自实现限流和失败处理的问题；推理由独立 llama.cpp 等服务提供。
+ModelGate 是 C++17 LLM API 网关，不是模型推理平台。它处理两个问题：**离线长流和慢客户端如何不拖垮在线短请求**，以及**请求失败时如何记录调用结果、释放租约并恢复已持久化的终态**。租户配置和版本传播可以在被问到时再展开，不必在开场罗列。
 
-```mermaid
-flowchart LR
- A[Agent Key] --> B[epoll Reactor / HTTP]
- B --> C[Process: Auth + ACL]
- C --> D[Redis Lua: 3 scopes\nRPM/TPM token buckets + leases]
- D --> E[Router / curl\nJSON or SSE]
- E --> F[真实 llama.cpp A/B]
- E --> G[Finalize CAS]
- G --> H[有界队列 / WAL / MySQL]
- I[Admin API / If-Match] --> J[权威 JSON + 事务投影]
- J --> C
-```
+## 主讲一：隔离与 SSE 背压
 
-请求链：readv→HTTP parser→work pool→Process→鉴权/ACL→Acquire→Execute/Pick→curl→Sink/sendRaw→IO send→Finalize→Release/异步审计。SSE 在独立 stream pool 运行；control pool 与数据面隔离。
+1. **问题。** 在线短请求和离线长流共享租约；即使上游响应快，慢客户端也可能耗尽下游发送预算。
+2. **设计。** 离线并发上限给在线留出共享槽位，但不是全局 RPM/TPM 隔离。同步 SSE 使用流式工作池；开启异步后，普通 worker 完成准入，CURLM Reactor 推进传输，发送预算不足只暂停受影响的流。完成队列把潜在阻塞的终态操作交给 Finisher。尝试发送 SSE 头时就禁止透明切换上游，不等到第一个内容事件。
+3. **验证和代价。** 本机双网关、在线短请求与离线长流/慢读同时竞争，启用离线准入保护后，在线短 JSON、SSE 分别从 `0/189` 到 `189/189`，代价是每轮拒绝 `4/8` 条背景流。在线 JSON、SSE 各 `75/s` 要普通 worker 从每副本 1 个增至 2 个才达试验线；`100/s` 档仍有拒绝。这是配置和负载下的边界，不是生产吞吐。
 
-| 值得讲的工程决策 | 为什么这样做 | 边界 |
-|---|---|---|
-| 保留 Reactor，只隔离阻塞业务 | IO 线程处理字节，Redis/curl/MySQL 在对应线程；队列有过期/过载 | CPU/内存仍共享，不是完全资源隔离 |
-| 三 scope 单 Lua + 定点令牌桶 | 消除整分钟重置放量；明确速率、突发、预留与退款 | TPM 不是 tokenizer 硬预算；桶不等于严格滑动 60 秒 |
-| 并发租约独立于 Token 额度 | 崩溃靠 TTL 回收，续租/steady 截止取消本地任务 | Redis failover 和远端推理不提供 fencing |
-| 终态 CAS + SSE 有界发送 | 避免重复结算；慢读不能无限占内存；提交后不透明重试被禁止 | 200 后用 error event；成功入队不代表客户端消费 |
-| JSON 权威 + 同事务实体投影 | 版本化加载/回滚一致，保留 SQL 查询价值 | 当前请求不读取实体投影；配置传播最终一致 |
-| WAL durable→COMMIT→checkpoint | 已持久记录可恢复，DB 主键幂等抵抗提交后崩溃 | API 不等待 fsync，未落盘队列可以丢 |
+**源码入口：** [`ModelGateService::Process / AsyncStream / CommitStream`](../src/ModelGate/ModelGateService.cpp) → [`TrafficController::Acquire`](../src/ModelGate/TrafficController.cpp) → [`AsyncUpstreamStreams::Impl::Run / Finish`](../src/ModelGate/UpstreamClient.cpp) → [`Connection::trySendRaw`](../src/Net/Connection.cpp)。[容量复现](GATEWAY_VALIDATION.md#容量对照)。
 
-**历史功能收口证据（不是本轮结果）**：干净 Release 17/17（97.15s）、ASan/UBSan 17/17（89.35s）、TSan 在仅子进程关闭 ASLR 的兼容条件下 17/17（90.10s），默认 TSan 映射失败记录保留。真实 Redis 分钟边界 RPM=100/burst=1 的 20 次调用仅 1 成功；Redis 暂停下 120ms 截止约 121ms 返回且无上游调用。最终真实双 llama.cpp+Redis/MySQL/WAL 演示约 30.01s，显示实际回答、usage、OPEN/恢复和撤权。预发布版本的同机修复前后 64 格/1024 请求性能矩阵零错误，短样本端到端数据见 [PERFORMANCE.md](PERFORMANCE.md)，不宣称生产 QPS 或性能提升。
+## 主讲二：故障后的收尾与账本
 
-清理后重新验收及发布见 [CLEANUP.md](CLEANUP.md)。
+1. **问题。** 上游可能已执行但网关未收到确认；客户端收到成功也不代表异步审计已经落库。
+2. **设计。** 启用用量账本时，先持久化调用意图，再派发；没有可靠 usage 就记为未知，不编造零。`RequestContext::Finish` 的 CAS 只让一个进程内请求对象进入终态处理，不担保 Redis、MySQL 和上游一起成功。启用 WAL 时，已 `fdatasync` 的记录才能供 Writer 读取，MySQL COMMIT 后才推进 checkpoint；提交回执不明或进程崩溃重放由本地数据库幂等约束处理，不保证上游执行恰好一次。
+3. **验证和代价。** 故障测试覆盖意图读超时后 DB 实际可能已写入、COMMIT 到 checkpoint 之间崩溃后重放，以及数据库恢复后核对实际入库请求 ID。队列满、停机超预算、WAL 落盘前仍可能丢终态；HTTP 响应不等待审计持久化。
 
-明确边界：每连接一个 HTTP/1.x 请求，Content-Length 上传；无入站 TLS、Redis/MySQL TLS、Sentinel/Cluster 自动发现、GPU 调度、Agent 编排或 Web 管理后台。HTTP 错误重试默认关闭；跨实例撤权按轮询传播；TSan 是否有效完成必须查看真实验收结果。
+**源码入口：** [`ModelGateService::StartAttempt / Finalize`](../src/ModelGate/ModelGateService.cpp)、[`RequestContext::Finish`](../include/ModelGate/RequestContext.h)、[`Persistence::BeginUsageAttempt / Enqueue / Writer`](../src/ModelGate/Persistence.cpp)、[`AuditWal::Append / Commit`](../src/ModelGate/AuditWal.cpp)。[故障矩阵](GATEWAY_VALIDATION.md#mysql-与-wal-故障)。
 
-演示：[DEMO.md](DEMO.md)；源码与证据：[FINAL_AUDIT.md](FINAL_AUDIT.md)、[FINAL_CHANGES.md](FINAL_CHANGES.md)、[FINAL_VALIDATION.md](FINAL_VALIDATION.md)。简历可据实际代码描述“实现 C++ 模型网关、配额租约、SSE 背压、版本配置与 WAL 恢复”；个人贡献、使用规模和生产收益需由作者本人提供真实事实。
+## 备讲：为什么一个失败不该取消整个 Redis 批次
 
+每条续租是一条 Lua 命令；Pipeline 不是多条命令组成的一笔事务。`3369863` 修复前同批中间命令返回错误，三个租约全取消；修复后仅未确认成功的租约取消。读回复中途超时只保留已读到的前缀，并关闭不再对齐的连接；`Renew` 和 `Release` 通过每条 Lease 的锁串行化。TTL 仍为 1200 ms，历史偶发失败根因仍未知。
 
-## 2026-12-12 本轮展示口径
+**源码和用例：** [`RedisPool::Pipeline`](../src/ModelGate/RedisPool.cpp)、[`TrafficController::Renew / Release`](../src/ModelGate/TrafficController.cpp)、[`CheckRenewalIsolation / CheckPartialPipeline`](../tests/test_redis_pool.cpp)；[本轮复核](GATEWAY_VALIDATION.md#续租和完成队列复核)。
 
-围绕三类能力展示：C++ 网络/并发（线程创建异常安全、任务一次完成、池隔离和背压）；模型流量治理（quota/lease、SSE透明转发、提交后的故障边界）；可靠性/验证（SQL事务、WAL恢复、分池指标和足量原始性能样本）。不称云原生平台、推理引擎或已经生产化。
+## 个人贡献怎么核对
 
-本轮实际代码收益：修复 Persistence 构造线程失败 terminate；SSE 精确 media type 和 event级DONE判断、有界多行usage；Work/Control/Stream独立指标及阶段固定桶；以真实队列满/审计缺失为证据优化 MySQL 多行 prepared写入，并验证子批回滚及原WAL崩溃窗口。Reactor/Connection/Redis Lua和curl easy保留。详细改变与风险见 [FINAL_CHANGES](FINAL_CHANGES.md)。
+[来源说明](../PROVENANCE.md)区分 EchoNet 底座、网关层增量和工具辅助。上述案例是**仓库能力**，不是“本人独立实现”的证明。讲个人贡献时，选一个亲自做过的案例，用四件事交代：**我的实际动作 → 当时排除了什么方案 → 对应源码/测试 → 仍未解决什么**。只有复核代码，就说复核；独立重跑后才能认领复现；新实验有可比较的结果后，才能认领实验设计与验证。不要把理解代码、提交记录或助手跑出的日志写成自己完成的实现。
 
-性能只引用 [PERFORMANCE](PERFORMANCE.md) 中本轮绑定二进制/source hash的数据：2000请求/轮×2、预热200、并发1/16/64/128、JSON/SSE、四DB组合、单双网关、直连Mock对照。最终单网关测量审计完整，但双网关仍有审计队列丢弃；HTTP成功还需核对异步审计dropped及实际入库行数；不能拿Python Mock QPS推导生产容量，也不能把E2E减去配置delay叫纯网关开销。真实模型演示和Sanitizer最后实际结果见 [FINAL_VALIDATION](FINAL_VALIDATION.md)，包括默认TSan与兼容负载下的失败记录。
+建议从 Redis 回归开始：不看题库画出 `Acquire → Renew → Release`，按 [README](../README.md#构建和试跑) 从当前源码构建，再独立跑一次 `ctest --test-dir build --output-on-failure -R '^integration_round2$'`；最后亲自设计一组未交给助手完成的对照，例如控制 lease 与 Redis 暂停时间，分别记录返回结果、取消时点和许可回收。提前写预期、保留失败数据，结论只限于该环境。该实验不是历史短租约问题的根因证明，也不要求往产品里加功能。
 
-简历可据代码与证据描述上述实现，不写未经证实的“提速X倍”“百万并发”“零丢失计费”。个人贡献、团队背景和上线规模需由作者提供真实经历。完成本轮后建议转向讲解所有权、终态、租约、重试边界、异步持久化和测量限制的面试训练。
+## 数字和部署边界
 
-
-## 最后性能冻结轮
-
-本轮有证据的工程收益是消除已过滤日志的无效构造、减少请求拷贝、保留SSE协议约束下批量扫描、MySQL小批合并/有界连接级LRU语句复用，以及审计阶段守恒与双网关精确ID核验。三版本两profile使用相同有限配额和正文/usage强校验，各三轮，原始数据与负向结果见PERFORMANCE顶部；若某场景未恢复历史吞吐或P99，不写成“全面提速”。
-
-展示重心保持C++网络/并发、流量治理、故障和验证。停止常规功能扩展，准备讲清Profile局限、事务/重放、同步Stream线程上限与异步审计非无损保证。最终测试和间歇性Release短租约失败见FINAL_VALIDATION顶部，不用后一次PASS覆盖前次失败。
+- 历史关键单网关 JSON64 场景为 `2327.68 QPS`，早期不同运行窗口有 `2472.82 QPS`；不是同条件因果对照，也不能把任一数字当作最新通用容量。[历史性能记录](PERFORMANCE.md)
+- `3369863` 对应 Release 27/27、ASan/UBSan 定向 8/8；默认 TSan 因地址映射未能运行，Redis 定向用例在兼容配置下通过。不宣称没有数据竞争。[验收结果](GATEWAY_VALIDATION.md#续租和完成队列复核)
+- 只有本机受控演示和测试；无已证实的生产用户或跨机容量。TLS 由入口部署层终止，Redis/MySQL 客户端没有 TLS，Redis 不支持 Sentinel/Cluster 自动发现；管理端面向可信管理员，租户不等于独立安全域。[部署边界](DEPLOYMENT.md#安全边界)

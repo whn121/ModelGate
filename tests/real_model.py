@@ -38,6 +38,33 @@ def main():
         s, h, b = call(p, body=chat(stream=True, max_tokens=32), timeout=40)
         assert s == 200 and b'delta' in b and b'data: [DONE]' in b and b'usage' in b
         print('REAL SSE delta + final usage + DONE: PASS')
+        def version():
+            s, _, data = call(p, '/admin/status', 'GET', key=ADMIN)
+            assert s == 200
+            return json.loads(data)['version']
+
+        previous = version()
+        s, _, data = call(p, '/admin/upstreams/up-a', 'PATCH', {'enabled': False}, ADMIN,
+                          {'If-Match': str(previous)})
+        assert s == 200, data
+        disabled = json.loads(data)['version']
+        assert disabled > previous
+        for stream in (False, True):
+            s, h, data = call(p, body=chat(stream=stream, max_tokens=8), timeout=40)
+            assert s == 200 and h['X-ModelGate-Upstream'] == 'up-b', (s, data)
+            if stream:
+                assert b'data: [DONE]' in data
+        s, _, data = call(p, '/admin/config/rollback', 'POST', {'version': previous}, ADMIN,
+                          {'If-Match': str(disabled)})
+        assert s == 200 and json.loads(data)['version'] > disabled, (s, data)
+        restored = set()
+        for _ in range(2):
+            s, h, data = call(p, body=chat(max_tokens=8), timeout=40)
+            assert s == 200 and json.loads(data)['usage']['total_tokens'] > 0, (s, data)
+            restored.add(h['X-ModelGate-Upstream'])
+        assert restored == {'up-a', 'up-b'}, restored
+        print('REAL disable -> JSON/SSE on remaining endpoint -> config rollback restores both: PASS')
+
         proc.stop(servers[0])
         eventually(lambda: not json.loads(call(p, '/admin/status', 'GET', key=ADMIN)[2])['upstreams'][0]['healthy'])
         s, h, b = call(p, body=chat(max_tokens=8), timeout=40)

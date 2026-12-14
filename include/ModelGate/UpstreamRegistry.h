@@ -3,6 +3,7 @@
 #include <chrono>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 namespace modelgate
 {
 class UpstreamRegistry
@@ -35,7 +36,7 @@ class UpstreamRegistry
     };
     std::vector<Entry> upstreams_;
     mutable std::mutex mutex_;
-    std::size_t round_robin_ = 0;
+    std::unordered_map<std::string, std::size_t> round_robin_;
     int failure_limit_, open_ms_, probes_;
 };
 } // namespace modelgate

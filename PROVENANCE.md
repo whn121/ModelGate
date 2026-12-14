@@ -1,8 +1,10 @@
 # Provenance
 
-ModelGate 的网络底座复用了作者此前自研的 EchoNet：Reactor/epoll、连接管理、缓冲区、线程池、Server 生命周期和信号收口。
+## 复用、新增与个人贡献
 
-ModelGate 新增/重写：
+按项目原有来源记录，ModelGate 的网络底座来自此前的 EchoNet：Reactor/epoll、连接管理、缓冲区、线程池、Server 生命周期和信号收口。初始提交 `5c2414e` 已包含 [`src/Reactor`](src/Reactor)、[`src/Net`](src/Net) 和 [`src/ThreadPool`](src/ThreadPool)。ModelGate 的历史可核对这些文件在网关中的变更，不能证明底座最初的个人分工，也不把已有底座算作本项目新写。
+
+以下是 ModelGate 网关层相对于底座的功能增量，不是个人独立完成清单：
 
 - HTTP/1.1 请求解析；
 - OpenAI 兼容非流式上游调用；
@@ -17,9 +19,13 @@ ModelGate 新增/重写：
 
 边界：
 
-- EchoNet 是作者自己的代码，不是第三方依赖；
+- EchoNet 与 libcurl、hiredis、MySQL 等第三方依赖不是同一类复用；如要说明底座个人贡献，应以原项目记录为准；
 - ModelGate 不是 Agent 平台，也不是推理引擎；
 - 真实模型验收使用本机 llama.cpp + Qwen2.5-0.5B，详见 `docs/REAL_MODEL_ACCEPTANCE.md`。
+
+后续网关实现分别见 `a605924`（鉴权、共享配额和持久化管理）、`3a06bff`（Redis 连接预算和 WAL 恢复）、`b021b14`（流量隔离、异步流与账本验证）。提交和用例说明仓库有哪些实现，不单凭 Git 作者字段认定谁提出、写出或亲自验证了它们。
+
+Redis 收口补丁 `3369863` 的故障隔离实现与测试执行由 AI 编码助手完成，依据维护者提出的排查目标和约束。测试结果是代码证据，不等于维护者本人完成了根因定位或实现。本次逐模型轮询修复和验收也有 AI 编码助手参与。用作个人经历时，只陈述能核对且亲自做过的设计、编码、复核或复现实验；没有记录的部分不补造分工。
 
 ## 2026-12-10 governed gateway delivery
 

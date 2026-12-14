@@ -7,6 +7,7 @@ UpstreamRegistry::UpstreamRegistry(std::vector<UpstreamConfig> u, int f, int ms,
 {
     for (auto &v : u)
     {
+        round_robin_.try_emplace(v.model, 0);
         Entry e;
         e.config = std::move(v);
         upstreams_.push_back(std::move(e));
@@ -37,7 +38,8 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
     }
     if (c.empty())
         return std::nullopt;
-    auto &chosen = upstreams_[c[round_robin_++ % c.size()]];
+    auto &cursor = round_robin_.at(model);
+    auto &chosen = upstreams_[c[cursor++ % c.size()]];
     if (chosen.circuit == Entry::HALF_OPEN)
         ++chosen.half_active;
     auto config = chosen.config;

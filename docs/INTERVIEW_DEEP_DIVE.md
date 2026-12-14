@@ -1,6 +1,6 @@
 # ModelGate 源码深挖题库
 
-答案对应本轮最终实现；不是个人贡献陈述或通用八股清单。以下“已验证”指已有测试范围，不是全路径无缺陷证明。最终运行结果见 [FINAL_VALIDATION.md](FINAL_VALIDATION.md)，TSan 环境失败不能当并发通过。
+这是按历史版本积累的源码问题集，不是个人贡献陈述。准备面试先看[两条主讲链路](PROJECT_SHOWCASE.md)，再按当前源码核对细节。最新结果见 [GATEWAY_VALIDATION.md](GATEWAY_VALIDATION.md)，更早的结果见 [FINAL_VALIDATION.md](FINAL_VALIDATION.md)；TSan 默认环境失败不能视作并发测试通过。
 
 状态说明：**实现**=当前有源码；**验证**=有记录的测试；**未验证**=设计边界/部署场景未实测；**演进**=尚未实现。每题递进链提供四层追问，面试时先讲动机和当前失败语义，再谈规模演进。
 
@@ -50,13 +50,13 @@
 
 **为什么问 / 考察：** 面试官想判断是否理解慢调用的传染。考察阻塞点与过载处理。
 
-**当前准确答案：** IO loop 做解析和字节读写；普通 worker 做 Process 和 JSON curl；SSE 在准入后移到 stream_pool；管理和 MySQL 控制操作走 control_pool。长 SSE 不长期占普通 worker，DB 控制锁不占数据 worker。各池有独立有界队列；新增 modelgate_pool_* 按固定 pool 标签独立计量，static counters 和旧指标保留三个池汇总兼容语义。新 wait 从实际 submit 的 queued_at 算起，旧累计 wait 仍包含收包/解析。
+**当前准确答案：** IO loop 做解析和字节读写；普通 worker 做 Process 和 JSON curl；同步 SSE 准入后进入 stream_pool；开启异步时提交给 CURLM Reactor，Finisher 消费完成队列。开启离线 JSON 分流后也可走独立工作池。管理和 MySQL 控制操作走 control_pool。长 SSE 不长期占普通 worker，DB 控制锁不占数据 worker。各池有独立有界队列；新增 modelgate_pool_* 按固定 pool 标签独立计量，static counters 和旧指标保留三个池汇总兼容语义。新 wait 从实际 submit 的 queued_at 算起，旧累计 wait 仍包含收包/解析。
 
 **源码入口：** `src/Server/Server.cpp 构造/start；src/main.cpp task initializer；src/ModelGate/ModelGateService.cpp Process；src/ThreadPool/WorkThreadPool.cpp`。
 
 **四层追问：** SSE 准入为什么还经过普通池 → stream pool 满如何拒绝并 Release → control DB 卡住影响什么 → 若所有池 CPU 都满隔离还有效吗。
 
-**局限与下一步：** 隔离不隔离 CPU/内存/Redis，共享依赖仍会反压。扩大规模先补各池独立负载指标及容量模型，再考虑异步上游传输，不盲目增线程。
+**局限与下一步：** 隔离不隔离 CPU/内存/Redis，共享依赖仍会反压。先判定是普通工作队列、共享配额还是完成队列先堆积，再决定是否改变线程数。异步传输也不能使终态处理不阻塞。
 
 **实现与验证状态：** integration_faults/round2 验证慢流、工作队列饱和、控制面锁隔离。
 
@@ -134,13 +134,13 @@
 
 **为什么问 / 考察：** 面试官关心重试和前端语义。考察 HTTP 提交点和流完整性。
 
-**当前准确答案：** 上游成功 header 且 content-type 为 text/event-stream 时提交客户端 200。之后异常只尝试 event:error 并结束 chunked；断连时无法保证送达错误。curl 逐块转发，解析有界 data 行收集最终 usage 和 DONE，缺 DONE 判 truncated。committed 后无切上游重生成，客户端必须判断流结束/错误事件。
+**当前准确答案：** 上游成功且 Content-Type 为 text/event-stream 时，`CommitStream` 在尝试把 200 响应头交给 Sink 之前设置 `response_committed`；即使 Sink 拒绝，这次请求也不再透明切换上游。之后异常只尝试 event:error 并结束 chunked；断连时无法保证送达错误。curl 逐块转发，解析有界 data 行收集最终 usage 和 DONE，缺 DONE 判 truncated。committed 后无切上游重生成，客户端必须判断流结束/错误事件。
 
 **源码入口：** `src/ModelGate/UpstreamClient.cpp Header/Body/Stream；src/ModelGate/ModelGateService.cpp Execute fail lambda`。
 
 **四层追问：** 只发 header 未发 token 可否重试 → DONE 与 HTTP EOF 的差别 → usage 最后一个 chunk 丢了怎么办 → 如何恢复客户端而不重复计费。
 
-**局限与下一步：** 不是持久化可续传事件日志；多行 SSE event 聚合不实现，只按 OpenAI 常见 data 行采集 usage。扩大规模应让业务层决定显式重试/幂等标识。
+**局限与下一步：** 不是持久化可续传事件日志；只在有界范围内观察 SSE 事件（包括多行 `data`）和 OpenAI 兼容的 usage/DONE，不等于支持任意 SSE 扩展。扩大规模应让业务层决定显式重试/幂等标识。
 
 **实现与验证状态：** no_done、silent/flood、已提交不重试、真实 delta/usage/DONE 验证。
 
@@ -246,7 +246,7 @@
 
 **为什么问 / 考察：** 面试官在追问分布式故障模型。考察 TTL、取消与 fencing。
 
-**当前准确答案：** 每请求唯一 ID、独立 key TTL 和三个 scope ZSET；Renew 仅在 key 和全部 score 尚活跃时续期；每个 Context 还记录保守 steady 有效期，在 Pick/curl/Sink 检查。Release 幂等，过期不复活，故障 fail-closed。但 Redis 到期无法杀死远端推理，取消可能滞后，主从切换可丢租约，所以不是 fencing。
+**当前准确答案：** 每请求唯一 ID、独立 key TTL 和三个基础 scope ZSET；启用共享离线并发上限时还有第四个 scope。Renew 仅在 key 和全部 score 尚活跃时续期；每个 Context 还记录保守 steady 有效期，在 Pick/curl/Sink 检查。Release 幂等，过期不复活，故障 fail-closed。但 Redis 到期无法杀死远端推理，取消可能滞后，主从切换可丢租约，所以不是 fencing。
 
 **源码入口：** `TrafficController.cpp Acquire/Renew/Release；RequestContext.h LeaseAlive；UpstreamClient.cpp Cancelled`。
 
@@ -274,7 +274,7 @@
 
 **为什么问 / 考察：** 面试官会检查借连接与命令 timeout 是否相加。考察非阻塞 hiredis 和错误连接。
 
-**当前准确答案：** Borrow 等待 min(pool_wait,request deadline)。构造时解析一次 DNS；Connect 用 nonblocking socket+poll/SO_ERROR，AUTH/SELECT 与业务 pipeline 使用同一 operation deadline=min(request deadline,开始+timeout_ms)。Flush/Read 用 redisBufferWrite/Read 和 reader，不把请求交给不可控阻塞 redisCommand。失败清理所有 reply、销毁 context，RAII Return，恢复后新建连接。
+**当前准确答案：** Borrow 等待 min(pool_wait,request deadline)。构造时解析一次 DNS；Connect 用 nonblocking socket+poll/SO_ERROR，AUTH/SELECT 与业务 pipeline 使用同一 operation deadline=min(request deadline,开始+timeout_ms)。Flush/Read 用 redisBufferWrite/Read 和 reader，不把请求交给不可控阻塞 redisCommand。Pipeline 按命令顺序交付回复：某条命令报错不影响其他已确认回复；若交换中途断开或超时，保留已经读到的回复前缀并销毁这个 context，避免下次借用读到残留回复。RAII 归还 slot；单命令 API 仍将 Redis 命令错误返回为失败。
 
 **源码入口：** `src/ModelGate/RedisPool.cpp Ready/Flush/Read/Connect/Borrow/Pipeline`。
 

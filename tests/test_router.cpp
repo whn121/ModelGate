@@ -4,8 +4,30 @@
 #include <cassert>
 #include <string>
 
+static void CheckInterleavedModels()
+{
+    modelgate::UpstreamRegistry router({{"a1", "a", "", ""}, {"a2", "a", "", ""},
+                                       {"b1", "b", "", ""}, {"b2", "b", "", ""}});
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto a = router.Pick("a");
+        const auto b = router.Pick("b");
+        assert(a && a->name == (i % 2 ? "a2" : "a1"));
+        assert(b && b->name == (i % 2 ? "b2" : "b1"));
+    }
+    // Health and retry exclusions still apply before the model's cursor is used.
+    router.MarkHealthy("a1", false);
+    const auto a = router.Pick("a");
+    assert(a && a->name == "a2");
+    assert(!router.Pick("a", {"a2"}));
+    assert(!router.Pick("missing"));
+    const auto b = router.Pick("b");
+    assert(b && b->name == "b1");
+}
+
 int main()
 {
+    CheckInterleavedModels();
     modelgate::ModelGateConfig cfg;
     cfg.auth_enabled=false;
     cfg.upstreams.push_back(modelgate::UpstreamConfig{
