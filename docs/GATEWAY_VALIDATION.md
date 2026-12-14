@@ -1,5 +1,45 @@
 # 网关验收：过载、取消和账本恢复
 
+## 混合故障与容量复核
+
+复核日期：2026-12-14。
+
+产品二进制沿用 `72def1f`（Release ELF SHA-256 `7c74a918abb8b08efd799e4109479e2756994e7c4c12927810d4c29b2e945d73`）。本节只新增测试与观测，不改变默认配置、Reactor、Finisher 或账本语义。下文的测试计数与吞吐数字属于对应的历史版本。
+
+```bash
+MODELGATE_BIN="$PWD/build/modelgate" python3 -B tests/integration_stream_recovery.py \
+  --rounds 3 --output build/stream-recovery.jsonl
+python3 -B tests/gateway_capacity.py --binary build/modelgate \
+  --case mixed-100 --work-threads 4 --shared-slots 8 --output build/capacity-8.jsonl
+python3 -B tests/gateway_capacity.py --binary build/modelgate \
+  --case mixed-100 --work-threads 4 --shared-slots 10 --output build/capacity-10.jsonl
+```
+
+**SSE 收尾。** 两个网关、临时 Redis/MySQL、各副本独立 WAL、固定 Mock 上游；在线 JSON 和 SSE 各 25/s，1.5 秒 × 3，种子 `411/412/413`。每轮四条离线流分别在上游响应头前断开、暂停背压时断开、首内容后截断、首内容后上游超时。断开和截断在同一注入点，超时由 1200 ms 的**上游请求超时**触发；该用例采用 10000 ms 的产品默认租约，原独立 1200 ms 短租约试验不改。短租约配置下的早期样本有一轮提前取消，未计为传输用例通过。
+
+- 在线 JSON、SSE 各 **114/114**；首个有效 SSE 内容事件 P99 各轮 **9.23–15.74 ms**，发生器派发 P99 **0.75–1.13 ms**。截断和超时各返回一个带原请求 ID 和准确错误码的 SSE 错误事件，不返回 `[DONE]`。四种故障流在 Mock 及账本中均只有一次上游尝试。
+- 12 条故障请求均有对应的审计终态和一条 `unknown` 用量尝试（用量为 `NULL`）；事件计数与实际落库对账。活动流、许可、两端请求 TCP socket、Redis 本地租约和 WAL/审计待处理量在注入后 **1.37–1.41 秒**采样回到零；包含在线波次剩余时间和采样间隔，不是单个取消调用的延迟。依赖连接池保留的连接不算请求泄漏。
+- 入口为 `ModelGateService::AsyncStream::Complete/Finish`、`AsyncUpstreamStreams::Impl::Run/Finish` 和 `TrafficController::Release`。这次没有注入持续 Redis/MySQL 中断；不能据此确认依赖故障下 Finisher 不积压，也不承诺审计无丢失。Release 全套 **30/30**（含两个本地真模型用例），ASan/UBSan 流式定向 **4/4**；调整新用例的夹具后，两种构建均单独重跑新用例通过。
+
+**容量。** 同一二进制、双网关、共享 Redis、Mock、MySQL 关闭，2.5 秒 × 3；在线 JSON/SSE **各自**使用表中速率。验收仍为完整率 ≥99%、有效 SSE 首事件 P99 ≤100 ms、派发 P99 ≤20 ms。背景流不保持到观察结束的轮次保留原始数据但标为无效。
+
+| 在线档 | worker/副本 | 共享槽位 | JSON 完整 | SSE 完整 | 达标 / 有效 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 25/s，不保护离线占用 | 1 | 8 | 0/189 | 0/189 | 0/3 |
+| 25/s，保护在线余量 | 1 | 8 | 189/189 | 189/189 | 3/3 |
+| 75/s | 1 | 8 | 537/564 | 546/564 | 0/3 |
+| 75/s | 2 | 8 | 564/564 | 564/564 | 3/3 |
+| 100/s | 4 | 8 | 749/750 | 748/750 | 3/3，有拒绝 |
+| 100/s | 4 | 10 | 750/750 | 750/750 | 3/3，无拒绝 |
+
+`100/s` 的 1/2 worker 基线各有一轮背景流提前退出，原因未确定。追加带续租等计数的三轮对照未重现背景流提前退出，但仍出现 `CONCURRENCY_LIMIT`；1 worker 组也有 `QUEUE_TIMEOUT`。采样未观察到持续的完成队列积压，不用低频采样排除短时排队。10 槽是给上游更多在途额度，不是同配额提速；不改默认配置，不把结果外推到其他模型或生产流量。
+
+**共享 TPM。** 固定总并发 8、全局 TPM 60。只有一条离线流在途，预留 60 Token 时，另一副本的在线请求预留 12 Token 被 `TPM_LIMIT` 拒绝；仅把离线预留改到 12，在线请求正常完成。`TrafficController::Acquire` 中离线 scope 只加并发限制，不能隔离全局桶。这是有意测出的策略边界；现有默认未启用全局 TPM，没有业务预算要求前不新增分层预算或借用策略。
+
+**短租约首次失效。** 原样专项复跑第 1 轮通过，第 2 轮断言失败：墙钟与单调时钟的采样差值跳变约 **1166 ms**；首次失租时本地仍剩 **1095 ms**，Redis `PTTL=-2`，三个 scope 分数均已落在 Redis `TIME` 之前，Redis 传输和池等待错误计数为零。只在独立 Redis 测试进程中把墙钟拨快 2 秒，复现键提前过期、续租失败但无传输错误；另做的 Redis 停答 750 ms 对照有传输错误，停止网关 1500 ms 的对照则跨过本地有效期。该证据确认**本次过期机制**，不能证明墙钟变化来源或每一次历史失败都相同。`TrafficController::Renew` 继续在未确认续期时取消，不重建失效租约、不放宽原测试；否则可能让网关在共享槽位已被他人使用时继续执行。
+
+本机原始运行（含失败、无效样本和时钟注入脚本）见 `build/local-evidence/stream-recovery-72def1f/`。没有新增吞吐提速、常态连接零泄漏、零丢失、真实断电或生产容量保证。
+
 ## 多模型轮询与真实上游路由复核（2026-12-14）
 
 - `UpstreamRegistry::Pick` 原先让所有模型共用轮询游标。两个模型各有两个健康端点、交替请求 A/B 时，修复前连续四组都是 `a1 b2`；修复后依次是 `a1 b1`、`a2 b2`、`a1 b1`、`a2 b2`。`tests/test_router.cpp` 保留这个回归，并检查健康和故障重试排除规则。

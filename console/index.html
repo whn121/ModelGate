@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ModelGate 控制台</title>
+<link rel="stylesheet" href="/console/style.css">
+<script defer src="/console/app.js"></script>
+</head>
+<body>
+<main>
+<header><div><h1>ModelGate</h1><p>模型服务治理 · 当前网关实例</p></div><output id="notice" aria-live="polite">尚未连接</output></header>
+<form id="login" class="panel">
+<label>管理密钥 <input id="key" type="password" autocomplete="off" required></label>
+<button>连接</button><p>凭证只在本页内存中使用。远程访问应使用 HTTPS。</p>
+</form>
+<div id="workspace" hidden>
+<nav>
+<button data-page="overview">运行概览</button><button data-page="routing">模型与路由</button>
+<button data-page="tenants">租户与配额</button><button data-page="records">请求与用量</button>
+<button data-page="metrics">性能与故障</button><button id="logout">断开</button>
+</nav>
+<section id="overview" class="panel"><h2>运行概览</h2><dl id="stats"></dl><h3>实例健康和熔断</h3><div id="instances"></div></section>
+<section id="routing" class="panel" hidden><h2>模型与实例</h2><p>此处管理已运行的兼容端点，不启动或调度模型进程。可用 served_model 指定实际上游模型名；权重控制同一别名下的流量比例。</p><div id="models"></div><div id="upstreams"></div></section>
+<section id="tenants" class="panel" hidden><h2>租户与配额</h2><dl id="quotas"></dl><div id="agents"></div></section>
+<section id="records" class="panel" hidden>
+<h2>请求与用量</h2><p>默认最近一小时，每类最多 50 条；缺失用量不是零。不估算未配置的成本。</p>
+<button id="load-records">查询记录</button><h3>请求审计</h3><pre id="audits">尚未查询</pre><h3>已记录的用量</h3><pre id="usage">尚未查询</pre>
+</section>
+<section id="metrics" class="panel" hidden>
+<h2>性能与故障</h2><p>指标来自当前进程，不代表集群或压测结果。上游首字节/首响应体不等于 TTFT。</p>
+<button id="load-metrics">采样指标</button><pre id="metric-text">尚未采样</pre>
+</section>
+<details class="panel"><summary>修改配置</summary>
+<p>通过现有管理 API 提交单项修改，使用当前配置版本做并发检查。禁用不会删除历史。</p>
+<form id="edit">
+<label>操作 <select id="operation"><option value="PATCH">更新</option><option value="POST">新建</option><option value="DELETE">禁用</option></select></label>
+<label>对象 <select id="collection"><option value="models">模型</option><option value="upstreams">实例</option><option value="agents">租户</option><option value="limits">全局配额</option></select></label>
+<label>ID <input id="identifier" autocomplete="off"></label>
+<label>JSON 字段 <textarea id="payload" rows="5" spellcheck="false" placeholder='{"enabled": false}'></textarea></label>
+<button id="save">提交</button><output id="change" aria-live="polite"></output>
+</form>
+</details>
+</div>
+</main>
+</body>
+</html>

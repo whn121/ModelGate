@@ -32,6 +32,33 @@ int main()
     };
     std::string error;
     std::shared_ptr<Lease> a, b;
+    // Independent controllers share the same batch and global buckets in Redis.
+    auto isolated = cfg;
+    isolated.redis.prefix += "-batch";
+    isolated.batch_concurrency = 2;
+    isolated.batch_tpm_limit = 30;
+    TrafficController ingress(isolated), replica(isolated);
+    const Limits global{0, 60, 8};
+    auto batch = ctx();
+    batch->batch = true;
+    assert(!ingress.Acquire(batch, {}, {}, 60, a, error, global));
+    assert(error == "BATCH_TPM_LIMIT");
+    assert(ingress.Acquire(batch, {}, {}, 30, a, error, global));
+    auto other = ctx();
+    other->agent_id = "another-tenant";
+    other->batch = true;
+    assert(!replica.Acquire(other, {}, {}, 10, b, error, global));
+    assert(error == "BATCH_TPM_LIMIT");
+    assert(replica.Acquire(ctx(), {}, {}, 30, b, error, global));
+    replica.Release(b, -1); // Unknown usage retains the entire reservation.
+    ingress.Release(a, 0);  // A known refund reaches both buckets via the same release.
+    assert(replica.Acquire(other, {}, {}, 30, b, error, global));
+    replica.Release(b, -1);
+    auto next_batch = ctx();
+    next_batch->batch = true;
+    assert(!ingress.Acquire(next_batch, {}, {}, 10, a, error, global));
+    assert(error == "TPM_LIMIT");
+
     auto first = ctx();
     assert(traffic.Acquire(first, {}, {}, 0, a, error, {}));
     assert(!traffic.Acquire(first, {}, {}, 0, b, error, {}));

@@ -25,9 +25,35 @@ static void CheckInterleavedModels()
     assert(b && b->name == "b1");
 }
 
+static void CheckWeightedRouting()
+{
+    modelgate::UpstreamConfig stable{"stable", "public", "", ""}, canary{"canary", "public", "", ""};
+    stable.weight = 4;
+    canary.served_model = "model-v2";
+    modelgate::UpstreamRegistry router({stable, canary}, 1);
+    int canaries = 0;
+    for (int i = 0; i < 50; ++i)
+    {
+        const auto pick = router.Pick("public");
+        assert(pick);
+        if (pick->name == "canary")
+        {
+            assert(pick->served_model == "model-v2");
+            ++canaries;
+        }
+        const auto failover = router.Pick("public", {"stable"});
+        assert(failover && failover->name == "canary");
+    }
+    assert(canaries == 10);
+    router.Report("canary", true);
+    assert(!router.Pick("public", {"stable"}));
+    assert(router.Pick("public")->name == "stable");
+}
+
 int main()
 {
     CheckInterleavedModels();
+    CheckWeightedRouting();
     modelgate::ModelGateConfig cfg;
     cfg.auth_enabled=false;
     cfg.upstreams.push_back(modelgate::UpstreamConfig{

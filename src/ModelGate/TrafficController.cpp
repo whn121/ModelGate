@@ -53,7 +53,9 @@ for i=2,#KEYS-1,2 do
  local b=load(KEYS[i],rpm,tpm,burst);if not b then return {'QUOTA_STATE_ERROR',0} end
  buckets[i]=b
  if rpm>0 and b[1]<scale then return {'RPM_LIMIT',0} end
- if tpm>0 and b[2]<budget*scale then return {'TPM_LIMIT',0} end
+ if tpm>0 and b[2]<budget*scale then
+  return {#KEYS>8 and i==#KEYS-2 and 'BATCH_TPM_LIMIT' or 'TPM_LIMIT',0}
+ end
  if conc>0 and redis.call('ZCOUNT',KEYS[i+1],'('..now,'+inf')>=conc then
   return {#KEYS>8 and i==#KEYS-2 and 'BATCH_SHARED_LIMIT' or 'CONCURRENCY_LIMIT',0}
  end
@@ -134,7 +136,7 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
     if (ctx->batch && config_.batch_concurrency > 0)
     {
         l->scopes.push_back(p + "batch");
-        limits.push_back(Limits{0, 0, config_.batch_concurrency});
+        limits.push_back(Limits{0, config_.batch_tpm_limit, config_.batch_concurrency});
     }
     const auto scope_keys = std::to_string(l->scopes.size() * 2 + 2);
     if (config_.redis.enabled)
@@ -178,7 +180,7 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
         {
             if (error == "RPM_LIMIT")
                 ++rpm_limited_;
-            if (error == "TPM_LIMIT")
+            if (error == "TPM_LIMIT" || error == "BATCH_TPM_LIMIT")
                 ++tpm_limited_;
             if (error == "CONCURRENCY_LIMIT")
                 ++concurrency_limited_;
@@ -243,7 +245,7 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
             }
             if (d.tpm > 0 && b.tpm < budget * Scale)
             {
-                error = "TPM_LIMIT";
+                error = limits.size() > 3 && i + 1 == limits.size() ? "BATCH_TPM_LIMIT" : "TPM_LIMIT";
                 ++tpm_limited_;
                 return false;
             }
@@ -471,6 +473,7 @@ nlohmann::json TrafficController::Stats() const
     j["quota_state_errors_total"] = quota_faults_.load();
     j["algorithm"] = "token_bucket";
     j["rpm_burst"] = config_.rpm_burst;
+    j["batch_tpm_limit"] = config_.batch_tpm_limit;
     j["distributed"] = config_.redis.enabled;
     j["lease_renew_failed_total"] = renew_failed_.load();
     j["lease_renew_skipped_total"] = renew_skipped_.load();

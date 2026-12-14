@@ -1,0 +1,7 @@
+#pragma once
+namespace modelgate::console
+{
+inline constexpr char Index[] = R"MGASSET(@CONSOLE_HTML@)MGASSET";
+inline constexpr char Style[] = R"MGASSET(@CONSOLE_CSS@)MGASSET";
+inline constexpr char Script[] = R"MGASSET(@CONSOLE_JS@)MGASSET";
+}

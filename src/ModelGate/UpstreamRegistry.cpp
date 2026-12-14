@@ -7,7 +7,6 @@ UpstreamRegistry::UpstreamRegistry(std::vector<UpstreamConfig> u, int f, int ms,
 {
     for (auto &v : u)
     {
-        round_robin_.try_emplace(v.model, 0);
         Entry e;
         e.config = std::move(v);
         upstreams_.push_back(std::move(e));
@@ -17,14 +16,19 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
                                                      const std::vector<std::string> &exclude)
 {
     std::lock_guard<std::mutex> g(mutex_);
-    std::vector<size_t> c;
+    Entry *chosen = nullptr;
+    long long total_weight = 0;
     const auto now = std::chrono::steady_clock::now();
     for (size_t i = 0; i < upstreams_.size(); ++i)
     {
         auto &e = upstreams_[i];
-        if (!e.config.enabled || !e.healthy || e.config.model != model ||
-            std::find(exclude.begin(), exclude.end(), e.config.name) != exclude.end())
+        if (e.config.model != model || std::find(exclude.begin(), exclude.end(), e.config.name) != exclude.end())
             continue;
+        if (!e.config.enabled || !e.healthy)
+        {
+            e.route_credit = 0;
+            continue;
+        }
         if (e.circuit == Entry::OPEN)
         {
             if (now - e.opened < std::chrono::milliseconds(open_ms_))
@@ -34,16 +38,23 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
         }
         if (e.circuit == Entry::HALF_OPEN && e.half_active >= probes_)
             continue;
-        c.push_back(i);
+        // Retries use the best remaining weight without changing first-attempt distribution.
+        if (exclude.empty())
+        {
+            e.route_credit += e.config.weight;
+            total_weight += e.config.weight;
+        }
+        if (!chosen || (exclude.empty() ? e.route_credit > chosen->route_credit
+                                        : e.config.weight > chosen->config.weight))
+            chosen = &e;
     }
-    if (c.empty())
+    if (!chosen)
         return std::nullopt;
-    auto &cursor = round_robin_.at(model);
-    auto &chosen = upstreams_[c[cursor++ % c.size()]];
-    if (chosen.circuit == Entry::HALF_OPEN)
-        ++chosen.half_active;
-    auto config = chosen.config;
-    config.circuit_epoch = chosen.epoch;
+    chosen->route_credit -= total_weight;
+    if (chosen->circuit == Entry::HALF_OPEN)
+        ++chosen->half_active;
+    auto config = chosen->config;
+    config.circuit_epoch = chosen->epoch;
     return config;
 }
 bool UpstreamRegistry::HasModel(const std::string &m) const
@@ -96,6 +107,7 @@ void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_
                 if (++e.failures >= failure_limit_ || e.circuit == Entry::HALF_OPEN)
                 {
                     e.circuit = Entry::OPEN;
+                    e.route_credit = 0;
                     ++e.epoch;
                     e.opened = std::chrono::steady_clock::now();
                 }
@@ -114,6 +126,8 @@ nlohmann::json UpstreamRegistry::Status() const
     for (const auto &e : upstreams_)
         a.push_back({{"name", e.config.name},
                      {"model", e.config.model},
+                     {"served_model", e.config.served_model},
+                     {"weight", e.config.weight},
                      {"enabled", e.config.enabled},
                      {"healthy", e.healthy},
                      {"circuit", e.circuit == Entry::CLOSED ? "CLOSED"

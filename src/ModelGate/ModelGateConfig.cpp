@@ -139,6 +139,9 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
          (!c.auth_enabled || !c.stream_async || c.batch_admission_limit >= c.stream_admission_limit ||
           c.batch_concurrency >= c.max_concurrency)))
         return bad("INVALID_BATCH_ISOLATION");
+    if (c.batch_tpm_limit < 0 ||
+        (c.batch_tpm_limit && (!c.batch_concurrency || c.batch_tpm_limit >= c.tpm_limit)))
+        return bad("INVALID_BATCH_TPM_LIMIT");
     if (c.usage_ledger && (!c.mysql.enabled || c.retry_http_errors))
         return bad("USAGE_LEDGER_REQUIRES_MYSQL_AND_SAFE_RETRIES");
     if (c.stream_async && (c.stream_admission_limit == 0 || c.send_high_bytes < 32768))
@@ -186,6 +189,8 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
     {
         if (!id(u.name) || !id(u.model) || u.timeout_ms <= 0 || u.timeout_ms > 3600000)
             return bad("INVALID_UPSTREAM");
+        if (u.weight < 1 || u.weight > 100 || (!u.served_model.empty() && !id(u.served_model)))
+            return bad("INVALID_UPSTREAM_ROUTING");
         if (!valid_url(u.base_url) || u.base_url.find_first_of("\r\n\t ?#") != std::string::npos)
             return bad("INVALID_UPSTREAM_URL");
         if (!names.insert(u.name).second)
@@ -291,6 +296,8 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
                                                       "stream_queue",
                                                       "stream_admission_limit",
                                                       "batch_admission_limit", "batch_threads", "batch_concurrency",
+                                                      "batch_tpm_limit",
+                                                      "weight",
                                                       "queue_timeout_ms",
                                                       "health_interval_ms",
                                                       "rpm_limit",
@@ -376,6 +383,7 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.max_concurrency = l.value("max_concurrency", 0);
         const auto t = r.value("traffic", json::object());
         c.batch_concurrency = t.value("batch_concurrency", c.batch_concurrency);
+        c.batch_tpm_limit = t.value("batch_tpm_limit", c.batch_tpm_limit);
         c.receive_timeout_ms = t.value("receive_timeout_ms", c.receive_timeout_ms);
         c.rpm_burst = t.value("rpm_burst", c.rpm_burst);
         c.request_timeout_ms = t.value("request_timeout_ms", c.request_timeout_ms);
@@ -401,7 +409,8 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.models = r.value("models", json::array());
         for (const auto &u : r.at("upstreams"))
             c.upstreams.push_back({u.at("name"), u.at("model"), u.at("base_url"), u.value("api_key_env", ""),
-                                   u.value("timeout_ms", 60000L), u.value("enabled", true)});
+                                   u.value("timeout_ms", 60000L), u.value("enabled", true), 0,
+                                   u.value("weight", 1), u.value("served_model", std::string{})});
         const auto redis = r.value("redis", json::object());
         c.redis.pool_size = redis.value("pool_size", c.redis.pool_size);
         c.redis.pool_wait_ms = redis.value("pool_wait_ms", c.redis.pool_wait_ms);
@@ -477,7 +486,9 @@ json ConfigJson(const ModelGateConfig &c)
                      {"base_url", v.base_url},
                      {"api_key_env", v.api_key_env},
                      {"timeout_ms", v.timeout_ms},
-                     {"enabled", v.enabled}});
+                     {"enabled", v.enabled},
+                     {"weight", v.weight},
+                     {"served_model", v.served_model}});
     return {{"listen",
              {{"host", c.listen_host},
               {"port", c.listen_port},
@@ -501,6 +512,7 @@ json ConfigJson(const ModelGateConfig &c)
             {"traffic",
              {{"request_timeout_ms", c.request_timeout_ms},
               {"batch_concurrency", c.batch_concurrency},
+              {"batch_tpm_limit", c.batch_tpm_limit},
               {"receive_timeout_ms", c.receive_timeout_ms},
               {"rpm_burst", c.rpm_burst},
               {"slow_client_timeout_ms", c.slow_client_timeout_ms},

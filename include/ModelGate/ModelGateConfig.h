@@ -16,6 +16,8 @@ struct UpstreamConfig
     long timeout_ms = 60000;
     bool enabled = true;
     std::uint64_t circuit_epoch = 0;
+    int weight = 1;
+    std::string served_model{};
 };
 struct ModelGateConfig
 {
@@ -25,7 +27,7 @@ struct ModelGateConfig
     int config_poll_ms = 500, config_stale_ms = 5000;
     int auth_failures_per_minute = 120, auth_source_capacity = 4096;
     int work_queue = 128, stream_queue = 32, queue_timeout_ms = 2000;
-    int batch_threads = 1, batch_admission_limit = 0, batch_concurrency = 0;
+    int batch_threads = 1, batch_admission_limit = 0, batch_concurrency = 0, batch_tpm_limit = 0;
     bool usage_ledger = false;
     bool stream_async = false; // Opt-in libcurl multi transport.
     int stream_admission_limit = 0; // Per instance, before shared quota; zero disables.

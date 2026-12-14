@@ -100,3 +100,7 @@ Writer 独占最多8个 prepared INSERT 句柄，按完整 SQL（包括行数）
 审计新增 generated/enqueued/queue_full/after_stop/shutdown_dropped/wal_append_dropped/retry_dropped 计数与非WAL inflight Gauge。generated 是启用MySQL后调用Enqueue的次数，不含尚未进入Process的网络拒绝；enqueued 是成功进入内存队列的次数，write_success 是处理完成的记录数（含幂等重复及WAL恢复），不是 INSERT 新行数。队列满仍保留原可见丢弃策略；Stop 有丢弃时输出一次 audit_shutdown 元数据告警。静止且无恢复时 generated=enqueued+queue_full+after_stop；非WAL排空后 enqueued=write_success+retry_dropped+shutdown_dropped。并发采样不构成原子快照；WAL恢复记录另由 wal_recovered_total/pending/sequence 解释，不能把历史重放算本进程新事件。
 
 这些计数用于解释损失，不构成无损审计架构。HTTP成功不等待审计durable；未入队/未fsync的事件在崩溃或掉电时可能丢失。WAL只承诺其 durable 范围内可重放，数据库提交未知时按主键幂等恢复。生产计费无损需要另定义同步接纳合同，本轮未改变现有HTTP语义来制造该承诺。
+
+## 控制台与模型版本映射
+
+`CMakeLists.txt` 在构建时嵌入 `console/` 静态资源。`ModelGateService::Process` 返回不包含机密的页面，运行时接口仍走 `ModelGateService::Admin`；控制端带认证和 `If-Match`，没有独立前端进程或配置缓存写入路径。`UpstreamRegistry::Pick` 对同一公开模型内符合健康、熔断和排除集合的实例做平滑加权轮询；重试不修改首尝试的权重状态。入站的公开模型决定准入与账本聚合；只有配置了 `served_model` 的实例在出站前改写模型名，SSE 提交后仍不得自动切换。

@@ -130,3 +130,5 @@ Redis Cluster hash tag 仅保证脚本 key 同 slot；当前不支持 MOVED/ASK�
 同时监控 `modelgate_audit_generated_total/enqueued_total/queue_full_total`、`audit_write_success_total`、`audit_retry_dropped_total`、`audit_shutdown_dropped_total`、`audit_wal_append_dropped_total` 和WAL pending/sequence。HTTP QPS正常而审计queue持续上涨仍是过载。停止时若发生丢弃，日志输出 `audit_shutdown` 汇总，需与实际数据库request_id集合核对。不要把这些可解释计数当无损计费保证，也不要仅扩大队列来掩盖消费不足。
 
 本机临时MySQL测试使用32MiB buffer pool；历史跨场景累计表数据、binlog/redo fsync和主机磁盘调度会影响吞吐。实际部署应按数据工作集和磁盘能力配容量，不能直接照抄Mock QPS或关闭数据库刷盘来达标。最后一轮测量和冻结结论以 PERFORMANCE/FINAL_VALIDATION 顶部的本轮报告为准。
+
+控制台在本机网关 `/console`，支持反向代理后的同源访问；部署层通过 HTTPS 和可信管理网限制访问。启用 `traffic.batch_tpm_limit` 前统一配置所有共享 Redis 前缀的实例；这个字段作为启动策略管理，不由控制台热更新。独立容器部署验证及 Docker Compose 限制见[本轮复验](RELEASE_VALIDATION.md)。

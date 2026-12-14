@@ -8,25 +8,34 @@ ModelGate 不做推理。它解决接入层的两个实际问题：离线评测�
 
 `ModelGateService::Process` 从已认证的租户配置读取 `traffic_class`。请求头不能升级为在线，没配置的租户仍为 `online`。离线 JSON 进入独立 `batch` 工作池；离线 SSE 复用 libcurl multi，但同时受离线与总 SSE 的实例内许可约束。拿到实例许可后，`TrafficController::Acquire` 再原子检查 Redis 的共享总并发、租户、租户模型和离线并发；所有四个范围使用同一生命周期续租和释放。Redis 连接/结果异常不降级到实例内配额。单机不启用 Redis 时，仍执行实例内版本，不提供共享承诺。
 
-示例为现有配置的**增量**，不是完整配置。所有使用同一 Redis 配额前缀的副本必须使用一致的 `traffic.batch_concurrency`，并共享一致的全局上限。先更新所有副本再启用离线租户；不支持混跑旧版本时保证隔离。
+示例为现有配置的**增量**，不是完整配置。所有使用同一 Redis 配额前缀的副本必须使用一致的 `traffic.batch_concurrency`，并共享一致的 `traffic.batch_tpm_limit` 和全局上限。先更新所有副本再启用离线租户；不支持混跑旧版本时保证隔离。
 
 ```json
 {
   "listen": {
     "max_concurrency": 4,
+    "tpm_limit": 60000,
     "stream_async": true,
     "stream_admission_limit": 3,
     "batch_admission_limit": 2,
     "batch_threads": 1
   },
-  "traffic": {"batch_concurrency": 2},
+  "traffic": {"batch_concurrency": 2, "batch_tpm_limit": 30000},
   "audit": {"usage_ledger": true}
 }
 ```
 
 在对应 `agents[]` 项设置 `"traffic_class": "batch"`。启用共享限制时，离线共享上限必须小于总共享并发，实例离线上限也必须小于实例 SSE 准入上限。运营含义：最多允许离线占 2/4 个共享槽位；在线可使用剩余槽位，离线不借用在线预留，不抢占，不排队等待 Redis 槽位。达到实例离线上限返回 `503 BATCH_ADMISSION_LIMIT`；达到 Redis 离线共享上限返回 `429 BATCH_SHARED_LIMIT`（若总并发先耗尽，仍返回 `CONCURRENCY_LIMIT`）。
 
-这不是端到端优先调度：认证前的请求队列、Redis、MySQL 和上游本身仍是共享资源；如果启用全局 RPM/TPM，离线仍可能消耗全局令牌。实际存在多个独立上游池时，不应把这个网关全局并发当作每个供应商的精细容量。也不保证不同离线租户之间的公平性。
+这不是端到端优先调度：认证前的请求队列、Redis、MySQL 和上游本身仍是共享资源；全局 RPM 仍共享。离线 TPM 默认也仅共享；设置 `traffic.batch_tpm_limit` 才会启用额外上限（启动配置，须大于 0 且小于 `listen.tpm_limit`）。实际存在多个独立上游池时，不应把这个网关全局并发当作每个供应商的精细容量。也不保证不同离线租户之间的公平性。
+
+### 离线 TPM
+
+离线请求的同一预留值在全局、租户、租户模型、离线 scope 中一起检查，再原子扣减。
+离线桶先不足且其他前序检查通过时返回 HTTP 429 `BATCH_TPM_LIMIT`；全局先不足仍返回 `TPM_LIMIT`。
+有确认用量时，各 scope 用同一个差值退还或扣成债务；未知用量保留预留，不退。离线配置必须在同 Redis 前缀实例间一致，切换配置应停止/排空旧副本后统一生效。
+
+这里保护的是**离线独占消耗有上限**，不是为在线请求承诺固定 TPM。已有在线负载、超预估实际用量形成的全局债务、租户级限制或 Redis 故障仍能拒绝在线请求。单机模式仅提供本地语义。双进程复现见 `tests/integration_batch_tpm.py`，本地及 Redis 桶回归见 CTest `traffic` / `integration_final`。
 
 ## 2. Token 预留和上游尝试账本
 

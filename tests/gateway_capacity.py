@@ -33,7 +33,9 @@ JSON_DELAY = .020
 SSE_DELAY = .006
 FIELDS = METRICS + ('batch_admission_inflight', 'batch_shared_rejected_total',
                     'pool_active{pool="work"}', 'pool_queue_peak{pool="work"}',
-                    'pool_expired_total{pool="work"}')
+                    'pool_expired_total{pool="work"}', 'requests_cancelled_total',
+                    'lease_renew_failed_total', 'lease_release_missing_total', 'redis_errors_total',
+                    'redis_pool_timeouts_total', 'stream_async_completion_queue')
 CASES = (
     ('idle', 25, 0, 0, True, NORMAL_SCRAPE),
     ('idle-100', 100, 0, 0, True, NORMAL_SCRAPE),
@@ -142,11 +144,11 @@ def summarize(samples):
     return result
 
 
-def trial(directory, binary, up, redis, redis_pid, case, seed, threads, repeat, seconds):
+def trial(directory, binary, up, redis, redis_pid, case, seed, threads, slots, repeat, seconds):
     label, rate, held, slow, isolated, scrape_interval = case
     name = f'capacity-{label}-{repeat}'
     cfg = configure(up, redis, name, isolated=isolated)
-    cfg['listen'].update(work_threads=threads, stream_admission_limit=16, max_concurrency=8,
+    cfg['listen'].update(work_threads=threads, stream_admission_limit=16, max_concurrency=slots,
                          queue_timeout_ms=250, work_queue=256)
     cfg['traffic'].update(send_high_bytes=32768, slow_client_timeout_ms=round((seconds + 6) * 1000),
                           request_timeout_ms=round((seconds + 10) * 1000))
@@ -169,7 +171,7 @@ def trial(directory, binary, up, redis, redis_pid, case, seed, threads, repeat, 
             opened = [open_batch(targets[i % 2], kind, clients)
                       for i, kind in enumerate(['burst'] * slow + ['long'] * held)]
             admitted = [sum(row[1] == 200 for row in opened[i::2]) for i in range(2)]
-            expected = min(4 if isolated else 8, held + slow)
+            expected = min(4 if isolated else slots, held + slow)
             if sum(admitted) != expected or any(row[1] != 200 and row[2] != 'BATCH_SHARED_LIMIT' for row in opened):
                 raise RuntimeError(f'{name}: unexpected background admission: {opened}')
             if slow:
@@ -200,15 +202,34 @@ def trial(directory, binary, up, redis, redis_pid, case, seed, threads, repeat, 
                 stop.set()
                 sampler.join()
             after = [process(pid) for pid in pids]
+            background_valid = True
             for addr, count in zip(targets, admitted):
-                snapshots.append(eventually(lambda: (point if (point := metrics(addr, FIELDS))[
-                    'stream_admission_inflight'] == count else None), timeout=.8))
+                # Online SSE can temporarily mask a missing background stream in
+                # the total gauge. With isolation enabled, read the batch gauge.
+                if isolated:
+                    point = metrics(addr, FIELDS)
+                    valid = point['batch_admission_inflight'] == count
+                else:
+                    try:
+                        point = eventually(lambda: (p if (p := metrics(addr, FIELDS))[
+                            'stream_admission_inflight'] == count else None), timeout=.8)
+                        valid = True
+                    except AssertionError:
+                        point = metrics(addr, FIELDS)
+                        valid = False
+                # Do not discard the online samples if the background exited early.
+                background_valid = background_valid and valid
+                snapshots.append(point)
         CapacityUpstream.release.set()
         for addr in targets:
             eventually(lambda: metrics(addr)['stream_admission_inflight'] == 0)
-    return {'case': label, 'seed': seed, 'work_threads': threads, 'rate_per_class': rate,
+    summary = summarize(samples)
+    if not background_valid:
+        summary['meets_target'] = False
+    return {'case': label, 'seed': seed, 'work_threads': threads, 'max_concurrency': slots,
+            'rate_per_class': rate, 'background_valid': background_valid,
             'isolated': isolated, 'scrape_interval_ms': ms(scrape_interval), 'batch': opened,
-            'summary': summarize(samples), 'samples': samples, 'before': before, 'after': after,
+            'summary': summary, 'samples': samples, 'before': before, 'after': after,
             'metrics_before': metrics_before, 'metrics_after': snapshots, 'scrapes': scrapes,
             'logging': cfg['logging'],
             'log_bytes': [Path(directory, f'{name}-{letter}-runtime.log').stat().st_size
@@ -222,6 +243,7 @@ def main():
     parser.add_argument('--seconds', type=float, choices=(SECONDS, 12., 20.), default=SECONDS)
     parser.add_argument('--rounds', type=int, choices=(1, 2, 3), default=3)
     parser.add_argument('--work-threads', type=int, choices=(1, 2, 4), default=1)
+    parser.add_argument('--shared-slots', type=int, choices=(8, 10), default=8)
     parser.add_argument('--case', choices=[case[0] for case in CASES], action='append')
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -246,16 +268,18 @@ def main():
                             'elf_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
                             'input_sha256': sources_digest(), 'process_order': ['a', 'b', 'redis', 'driver'],
                             'mysql': 'disabled', 'connections': 'loopback',
-                            'max_concurrency': 8, 'batch_concurrency': 4, 'stream_admission_limit': 16,
+                            'max_concurrency': args.shared_slots, 'batch_concurrency': 4, 'stream_admission_limit': 16,
                             'batch_admission_limit': 8, 'queue_timeout_ms': 250, 'send_high_bytes': 32768,
                             'redis_version': subprocess.check_output(['redis-server', '--version'],
                                                                      text=True).strip()}})
             for i, seed in enumerate(SEEDS[:args.rounds]):
                 ordered = cases if i % 2 == 0 else list(reversed(cases))
                 for case in ordered:
-                    row = trial(name, binary, up, redis, rp.pid, case, seed, args.work_threads, i, args.seconds)
+                    row = trial(name, binary, up, redis, rp.pid, case, seed, args.work_threads,
+                                args.shared_slots, i, args.seconds)
                     write(row)
-                    print(row['case'], seed, json.dumps(row['summary']), flush=True)
+                    print(row['case'], seed, 'background_valid=' + str(row['background_valid']),
+                          json.dumps(row['summary']), flush=True)
 
 
 if __name__ == '__main__':

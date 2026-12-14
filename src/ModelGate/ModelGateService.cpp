@@ -1,4 +1,5 @@
 #include "ModelGateService.h"
+#include "ConsoleAssets.h"
 #include "Logger/AsyncLogger.h"
 #include "Metrics/Metrics.h"
 #include "UpstreamClient.h"
@@ -12,6 +13,12 @@ namespace modelgate
 using json = nlohmann::json;
 namespace
 {
+std::string UpstreamBody(const UpstreamConfig &upstream, const std::string &body)
+{
+    auto request = json::parse(body);
+    request["model"] = upstream.served_model;
+    return request.dump();
+}
 class AdmissionPermit
 {
   public:
@@ -539,7 +546,8 @@ struct ModelGateService::AsyncStream : std::enable_shared_from_this<AsyncStream>
                 return Fail(503, "USAGE_INTENT_UNAVAILABLE");
             }
             auto self = shared_from_this();
-            const bool accepted = service.async_streams_->Submit(*upstream, body,
+            const bool accepted = service.async_streams_->Submit(*upstream,
+                upstream->served_model.empty() ? body : UpstreamBody(*upstream, body),
                 [self](int, const std::string &)
                 {
                     if (self->Dead() || std::chrono::steady_clock::now() >= self->ctx->deadline)
@@ -616,6 +624,30 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
     if (path.rfind("/admin/", 0) == 0)
     {
         send(Admin(r, s));
+        return;
+    }
+    if (r.method == "GET" && (path == "/console" || path == "/console/style.css" || path == "/console/app.js"))
+    {
+        HttpResponse out;
+        if (path == "/console")
+        {
+            out.content_type = "text/html; charset=utf-8";
+            out.body = console::Index;
+        }
+        else if (path == "/console/style.css")
+        {
+            out.content_type = "text/css; charset=utf-8";
+            out.body = console::Style;
+        }
+        else
+        {
+            out.content_type = "text/javascript; charset=utf-8";
+            out.body = console::Script;
+        }
+        out.headers = {{"Cache-Control", "no-store"}, {"X-Content-Type-Options", "nosniff"},
+                       {"Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; "
+                                                   "frame-ancestors 'none'; form-action 'none'"}};
+        send(std::move(out));
         return;
     }
     if (path == "/healthz" && r.method == "GET")
@@ -912,7 +944,7 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
     {
         stream_permit.reset();
         batch_permit.reset();
-        if (error == "BATCH_SHARED_LIMIT")
+        if (error == "BATCH_SHARED_LIMIT" || error == "BATCH_TPM_LIMIT")
             ++batch_shared_rejected_;
         reject(error == "REDIS_DEADLINE"                                         ? 504
                : (error.rfind("REDIS_", 0) == 0 || error == "QUOTA_STATE_ERROR") ? 503
@@ -1065,10 +1097,12 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
             int status = 0;
             bool ok = false, safe = false;
             std::string response, error, retry_after;
+            const auto mapped_body = u->served_model.empty() ? std::string{} : UpstreamBody(*u, body);
+            const auto &outbound_body = u->served_model.empty() ? body : mapped_body;
             if (ctx->stream)
             {
                 auto result = UpstreamClient::Stream(
-                    *u, body,
+                    *u, outbound_body,
                     [&](int, const std::string &)
                     {
                         if (!ctx->LeaseAlive() || ctx->cancelled ||
@@ -1095,7 +1129,7 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
             }
             else
             {
-                auto result = UpstreamClient::Complete(*u, body, ctx, s->config.response_max_bytes);
+                auto result = UpstreamClient::Complete(*u, outbound_body, ctx, s->config.response_max_bytes);
                 timing = result.timings;
                 status = result.status;
                 ok = result.transport_ok;

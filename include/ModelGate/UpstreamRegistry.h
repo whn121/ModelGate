@@ -3,7 +3,6 @@
 #include <chrono>
 #include <mutex>
 #include <optional>
-#include <unordered_map>
 namespace modelgate
 {
 class UpstreamRegistry
@@ -26,6 +25,7 @@ class UpstreamRegistry
         bool healthy = true;
         int failures = 0, half_active = 0;
         std::uint64_t epoch = 0;
+        long long route_credit = 0;
         enum
         {
             CLOSED,
@@ -36,7 +36,6 @@ class UpstreamRegistry
     };
     std::vector<Entry> upstreams_;
     mutable std::mutex mutex_;
-    std::unordered_map<std::string, std::size_t> round_robin_;
     int failure_limit_, open_ms_, probes_;
 };
 } // namespace modelgate

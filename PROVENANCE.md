@@ -46,3 +46,7 @@ load generation is explicitly mock inference. The historical report is available
 Current usage and boundaries are documented in [DEPLOYMENT](docs/DEPLOYMENT.md)
 and [TESTING](docs/TESTING.md). Final
 archive manifest records all commits and per-file SHA-256 checksums.
+
+## 2026-12-14 路由、配额与控制台复验
+
+WSL 起点 `72def1f`，保留开始前已有的 SSE 故障回归及容量脚本改动。离线 TPM、权重路由/模型名映射、控制台及相应验证由 Codex 辅助实施，不认定为维护者独立手写。性能、故障及真实模型仅按实测边界记录，见 [本轮复验](docs/RELEASE_VALIDATION.md)。

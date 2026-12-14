@@ -2,6 +2,7 @@ FROM ubuntu:24.04 AS build
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential cmake libcurl4-openssl-dev nlohmann-json3-dev libssl-dev libhiredis-dev default-libmysqlclient-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt ./
+COPY console ./console
 COPY include ./include
 COPY src ./src
 COPY tests ./tests

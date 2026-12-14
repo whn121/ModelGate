@@ -41,7 +41,15 @@ set(MODELGATE_CORE
     src/ModelGate/Persistence.cpp
 )
 
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    console/index.html console/style.css console/app.js)
+file(READ console/index.html CONSOLE_HTML)
+file(READ console/style.css CONSOLE_CSS)
+file(READ console/app.js CONSOLE_JS)
+configure_file(console/assets.h.in generated/ConsoleAssets.h @ONLY)
+
 add_library(modelgate_core STATIC ${MODELGATE_CORE})
+target_include_directories(modelgate_core PRIVATE ${PROJECT_BINARY_DIR}/generated)
 target_include_directories(modelgate_core PUBLIC
     ${PROJECT_SOURCE_DIR}/include
     ${PROJECT_SOURCE_DIR}/include/ModelGate
@@ -143,6 +151,9 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(integration_stream_async_capacity PROPERTIES TIMEOUT 45 LABELS "stream;async;load")
     add_modelgate_integration(integration_stream_async_shared integration_stream_async_shared.py)
     set_tests_properties(integration_stream_async_shared PROPERTIES TIMEOUT 45 LABELS "stream;async;redis;multi_process")
+    add_modelgate_integration(integration_stream_recovery integration_stream_recovery.py)
+    set_tests_properties(integration_stream_recovery PROPERTIES TIMEOUT 60
+                         LABELS "stream;async;redis;mysql;ledger;multi_process")
     add_modelgate_integration(integration_stream_admission integration_stream_admission.py)
     set_tests_properties(integration_stream_admission PROPERTIES TIMEOUT 30 LABELS "stream;overload")
     add_modelgate_integration(integration_tenant_platform integration_tenant_platform.py)
@@ -153,6 +164,9 @@ if(Python3_Interpreter_FOUND)
     add_modelgate_integration(integration_cli integration_cli.py)
     add_modelgate_integration(integration_faults integration_faults.py)
     set_tests_properties(integration_faults PROPERTIES TIMEOUT 60 LABELS "faults;load")
+    add_modelgate_integration(integration_console integration_console.py)
+    add_modelgate_integration(integration_batch_tpm integration_batch_tpm.py)
+    set_tests_properties(integration_batch_tpm PROPERTIES TIMEOUT 45 LABELS "redis;quota;multi_process")
     add_modelgate_integration(integration_governance integration_governance.py)
     set_tests_properties(integration_governance PROPERTIES TIMEOUT 180 LABELS "redis;mysql;multi_process")
 endif()
