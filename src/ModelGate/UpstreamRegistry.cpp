@@ -2,6 +2,13 @@
 #include <algorithm>
 namespace modelgate
 {
+namespace
+{
+// The low bit identifies a probe, whose reservation must be released even if
+// another attempt has changed the circuit epoch while this probe was running.
+constexpr std::uint64_t kProbeBit = 1;
+}
+
 UpstreamRegistry::UpstreamRegistry(std::vector<UpstreamConfig> u, int f, int ms, int p, int load_stale_ms)
     : failure_limit_(f), open_ms_(ms), probes_(p), load_stale_ms_(load_stale_ms)
 {
@@ -16,7 +23,7 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
                                                      const std::vector<std::string> &exclude)
 {
     std::lock_guard<std::mutex> g(mutex_);
-    Entry *weighted = nullptr, *least = nullptr;
+    Entry *weighted = nullptr, *least = nullptr, *probe = nullptr;
     double least_score = 0;
     bool all_fresh = load_stale_ms_ > 0;
     long long total_weight = 0;
@@ -35,10 +42,16 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
             if (now - e.opened < std::chrono::milliseconds(open_ms_))
                 continue;
             e.circuit = Entry::HALF_OPEN;
-            e.half_active = 0;
         }
-        if (e.circuit == Entry::HALF_OPEN && e.half_active >= probes_)
-            continue;
+        if (e.circuit == Entry::HALF_OPEN)
+        {
+            if (e.half_active >= probes_)
+                continue;
+            // Least-load rankings can starve a half-open node. Rotate eligible
+            // recovery probes by last dispatch time, breaking ties in config order.
+            if (load_stale_ms_ > 0 && (!probe || e.last_probe < probe->last_probe))
+                probe = &e;
+        }
         // Retries use the best remaining weight without changing first-attempt distribution.
         if (exclude.empty())
         {
@@ -70,17 +83,23 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
         return std::nullopt;
     // Advance the weighted schedule on every first attempt so a fallback is immediately usable.
     weighted->route_credit -= total_weight;
-    auto *chosen = all_fresh ? least : weighted;
+    auto *chosen = probe ? probe : (all_fresh ? least : weighted);
     if (load_stale_ms_ > 0)
     {
-        ++(all_fresh ? least_load_picks_ : weighted_fallback_picks_);
+        if (!probe)
+            ++(all_fresh ? least_load_picks_ : weighted_fallback_picks_);
         if (chosen->load && chosen->picks_since_sample < 1000000)
             ++chosen->picks_since_sample;
     }
-    if (chosen->circuit == Entry::HALF_OPEN)
-        ++chosen->half_active;
     auto config = chosen->config;
     config.circuit_epoch = chosen->epoch;
+    if (chosen->circuit == Entry::HALF_OPEN)
+    {
+        ++chosen->half_active;
+        config.circuit_epoch |= kProbeBit;
+        if (probe)
+            chosen->last_probe = ++recovery_probe_picks_;
+    }
     return config;
 }
 bool UpstreamRegistry::HasModel(const std::string &m) const
@@ -115,9 +134,12 @@ void UpstreamRegistry::MarkHealthy(const std::string &name, bool ok)
     for (auto &e : upstreams_)
         if (e.config.name == name)
         {
-            if (!ok)
+            if (e.healthy != ok)
+            {
+                ++e.load_epoch;
                 e.load.reset();
-            e.healthy = ok;
+                e.healthy = ok;
+            }
         }
 }
 void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_t epoch, bool neutral)
@@ -126,10 +148,10 @@ void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_
     for (auto &e : upstreams_)
         if (e.config.name == name)
         {
-            if (epoch != e.epoch)
-                return;
-            if (e.half_active > 0)
+            if ((epoch & kProbeBit) && e.half_active > 0)
                 --e.half_active;
+            if ((epoch & ~kProbeBit) != e.epoch)
+                return;
             if (neutral)
                 return;
             if (failed)
@@ -138,24 +160,40 @@ void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_
                 {
                     e.circuit = Entry::OPEN;
                     e.route_credit = 0;
-                    ++e.epoch;
+                    e.epoch += 2;
+                    ++e.load_epoch;
+                    e.load.reset();
                     e.opened = std::chrono::steady_clock::now();
                 }
             }
             else if (e.circuit != Entry::OPEN)
             {
                 e.failures = 0;
-                e.circuit = Entry::CLOSED;
+                if (e.circuit == Entry::HALF_OPEN)
+                {
+                    ++e.load_epoch;
+                    e.load.reset();
+                    e.circuit = Entry::CLOSED;
+                }
             }
         }
 }
-void UpstreamRegistry::UpdateLoad(const std::string &name, const LlamaLoadSample &sample)
+std::uint64_t UpstreamRegistry::LoadEpoch(const std::string &name) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto &e : upstreams_)
+        if (e.config.name == name)
+            return e.load_epoch;
+    return 0;
+}
+void UpstreamRegistry::UpdateLoad(const std::string &name, const LlamaLoadSample &sample, std::uint64_t load_epoch)
 {
     if (sample.slots == 0)
         return;
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto &e : upstreams_)
-        if (e.config.name == name && e.healthy && (!e.load || e.load->sampled_at < sample.sampled_at))
+        if (e.config.name == name && e.healthy && e.circuit == Entry::CLOSED && e.load_epoch == load_epoch &&
+            (!e.load || e.load->sampled_at < sample.sampled_at))
         {
             e.load = sample;
             e.picks_since_sample = 0;
@@ -168,7 +206,8 @@ std::string UpstreamRegistry::RoutingMetrics() const
            "modelgate_routing_least_load_picks_total " + std::to_string(least_load_picks_) +
            "\n# TYPE modelgate_routing_weighted_fallback_picks_total counter\n"
            "modelgate_routing_weighted_fallback_picks_total " + std::to_string(weighted_fallback_picks_) +
-           "\n";
+           "\n# TYPE modelgate_routing_recovery_probe_picks_total counter\n"
+           "modelgate_routing_recovery_probe_picks_total " + std::to_string(recovery_probe_picks_) + "\n";
 }
 nlohmann::json UpstreamRegistry::Status() const
 {

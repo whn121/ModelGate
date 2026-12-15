@@ -16,7 +16,8 @@ class UpstreamRegistry
     std::size_t HealthyCount() const;
     void MarkHealthy(const std::string &, bool);
     void Report(const std::string &, bool failure, std::uint64_t epoch = 0, bool neutral = false);
-    void UpdateLoad(const std::string &, const LlamaLoadSample &);
+    std::uint64_t LoadEpoch(const std::string &) const;
+    void UpdateLoad(const std::string &, const LlamaLoadSample &, std::uint64_t load_epoch);
     std::string RoutingMetrics() const;
     nlohmann::json Status() const;
 
@@ -26,7 +27,7 @@ class UpstreamRegistry
         UpstreamConfig config;
         bool healthy = true;
         int failures = 0, half_active = 0;
-        std::uint64_t epoch = 0;
+        std::uint64_t epoch = 0, load_epoch = 0, last_probe = 0;
         long long route_credit = 0;
         std::optional<LlamaLoadSample> load;
         unsigned picks_since_sample = 0;
@@ -42,5 +43,6 @@ class UpstreamRegistry
     mutable std::mutex mutex_;
     int failure_limit_, open_ms_, probes_, load_stale_ms_;
     unsigned long long least_load_picks_ = 0, weighted_fallback_picks_ = 0;
+    std::uint64_t recovery_probe_picks_ = 0;
 };
 } // namespace modelgate

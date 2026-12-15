@@ -213,9 +213,13 @@ void ModelGateService::LoadLoop()
                 break;
             const auto &aliases = endpoint.second;
             const auto start = std::chrono::steady_clock::now();
+            std::vector<std::uint64_t> epochs;
+            epochs.reserve(aliases.size());
+            for (const auto *alias : aliases)
+                epochs.push_back(snapshot->router->LoadEpoch(alias->name));
             if (const auto sample = UpstreamClient::SampleLlamaLoad(*aliases.front()))
-                for (const auto *alias : aliases)
-                    snapshot->router->UpdateLoad(alias->name, *sample);
+                for (std::size_t i = 0; i < aliases.size(); ++i)
+                    snapshot->router->UpdateLoad(aliases[i]->name, *sample, epochs[i]);
             // Bound global scrape pressure even with many upstreams. Slow peers consume
             // the sampling budget and can age out of least-load independently of health.
             wait_until(start + std::chrono::milliseconds(200));

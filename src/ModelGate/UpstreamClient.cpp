@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
@@ -16,6 +17,21 @@ namespace modelgate
 {
 namespace
 {
+template <typename Number>
+bool ParseMetricToken(const std::string &token, Number &value)
+{
+    const char *begin = token.data();
+    const char *end = begin + token.size();
+    if (begin != end && *begin == '+')
+    {
+        ++begin;
+        if (begin != end && *begin == '-')
+            return false;
+    }
+    const auto parsed = std::from_chars(begin, end, value);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
 void Init()
 {
     static std::once_flag once;
@@ -493,9 +509,14 @@ std::optional<LlamaLoadSample> UpstreamClient::SampleLlamaLoad(const UpstreamCon
             if (name != "llamacpp:requests_deferred" && name != "llamacpp:requests_processing")
                 continue;
             auto &count = name == "llamacpp:requests_deferred" ? deferred : processing;
+            std::string token;
             double value = 0;
-            if (count || !(fields >> value) || !std::isfinite(value) || value < 0 || value > 1000000 ||
-                std::floor(value) != value)
+            if (count || !(fields >> token) || !ParseMetricToken(token, value) || !std::isfinite(value) ||
+                value < 0 || value > 1000000 || std::floor(value) != value)
+                return std::nullopt;
+            // Prometheus text permits one optional signed millisecond timestamp.
+            std::int64_t timestamp = 0;
+            if (fields >> token && (!ParseMetricToken(token, timestamp) || fields >> token))
                 return std::nullopt;
             count = static_cast<unsigned>(value);
         }
