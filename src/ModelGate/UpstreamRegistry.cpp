@@ -4,8 +4,8 @@ namespace modelgate
 {
 namespace
 {
-// The low bit identifies a probe, whose reservation must be released even if
-// another attempt has changed the circuit epoch while this probe was running.
+// Even tokens identify a circuit generation. Each odd token identifies one
+// probe reservation so it can be returned exactly once across generations.
 constexpr std::uint64_t kProbeBit = 1;
 }
 
@@ -45,7 +45,7 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
         }
         if (e.circuit == Entry::HALF_OPEN)
         {
-            if (e.half_active >= probes_)
+            if (static_cast<int>(e.probe_epochs.size()) >= probes_)
                 continue;
             // Least-load rankings can starve a half-open node. Rotate eligible
             // recovery probes by last dispatch time, breaking ties in config order.
@@ -95,8 +95,9 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
     config.circuit_epoch = chosen->epoch;
     if (chosen->circuit == Entry::HALF_OPEN)
     {
-        ++chosen->half_active;
-        config.circuit_epoch |= kProbeBit;
+        config.circuit_epoch = chosen->next_probe;
+        chosen->probe_epochs.emplace(config.circuit_epoch, chosen->epoch);
+        chosen->next_probe += 2;
         if (probe)
             chosen->last_probe = ++recovery_probe_picks_;
     }
@@ -136,6 +137,7 @@ void UpstreamRegistry::MarkHealthy(const std::string &name, bool ok)
         {
             if (e.healthy != ok)
             {
+                e.epoch += 2;
                 ++e.load_epoch;
                 e.load.reset();
                 e.healthy = ok;
@@ -148,11 +150,15 @@ void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_
     for (auto &e : upstreams_)
         if (e.config.name == name)
         {
-            if ((epoch & kProbeBit) && e.half_active > 0)
-                --e.half_active;
-            if ((epoch & ~kProbeBit) != e.epoch)
-                return;
-            if (neutral)
+            if (epoch & kProbeBit)
+            {
+                const auto reservation = e.probe_epochs.find(epoch);
+                if (reservation == e.probe_epochs.end())
+                    return;
+                epoch = reservation->second;
+                e.probe_epochs.erase(reservation);
+            }
+            if (epoch != e.epoch || neutral)
                 return;
             if (failed)
             {
@@ -171,6 +177,7 @@ void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_
                 e.failures = 0;
                 if (e.circuit == Entry::HALF_OPEN)
                 {
+                    e.epoch += 2;
                     ++e.load_epoch;
                     e.load.reset();
                     e.circuit = Entry::CLOSED;
@@ -224,7 +231,7 @@ nlohmann::json UpstreamRegistry::Status() const
                                  : e.circuit == Entry::OPEN ? "OPEN"
                                                             : "HALF_OPEN"},
                      {"failures", e.failures},
-                     {"half_open_active", e.half_active}});
+                     {"half_open_active", e.probe_epochs.size()}});
     return a;
 }
 } // namespace modelgate

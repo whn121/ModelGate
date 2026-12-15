@@ -3,6 +3,7 @@
 #include <chrono>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 namespace modelgate
 {
 class UpstreamRegistry
@@ -26,8 +27,10 @@ class UpstreamRegistry
     {
         UpstreamConfig config;
         bool healthy = true;
-        int failures = 0, half_active = 0;
+        int failures = 0;
         std::uint64_t epoch = 0, load_epoch = 0, last_probe = 0;
+        std::uint64_t next_probe = 1;
+        std::unordered_map<std::uint64_t, std::uint64_t> probe_epochs;
         long long route_credit = 0;
         std::optional<LlamaLoadSample> load;
         unsigned picks_since_sample = 0;

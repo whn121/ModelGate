@@ -685,14 +685,13 @@ void Connection::advanceAfterResponse()
     keepAlive_ = false;
     responseDeadlineNs_ = 0;
     firstByte_ = inBuffer_.getreadable() ? lastRead_ : std::chrono::steady_clock::time_point{};
-    const auto now = std::chrono::steady_clock::now();
-    receiveStart_ = firstByte_ == std::chrono::steady_clock::time_point{} ? now : firstByte_;
-    // A fully buffered request already finished receiving while the previous
-    // response was in flight. Its original arrival time still governs queue
-    // and request deadlines. Apply the receive deadline if more bytes are needed.
+    // Reading stops as soon as a pipelined prefix is buffered. Start the
+    // receive budget when reads can resume. Keep the prefix arrival time for
+    // the independent queue and request deadlines.
+    receiveStart_ = std::chrono::steady_clock::now();
     if (!drainFrames())
         return;
-    if (!requestDispatched_ && (peerReadClosed_ || timedOut(now)))
+    if (!requestDispatched_ && peerReadClosed_)
     {
         handleClose();
         return;
