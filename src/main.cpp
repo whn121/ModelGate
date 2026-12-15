@@ -92,7 +92,10 @@ int main(int argc, char* argv[])
                         // One bounded grace interval permits a small timeout response to flush.
                         c->setResponseDeadline(execution + std::chrono::milliseconds(100));
                     }
-                    task.onExpire_ = [weak]
+                    const auto *request = std::any_cast<HttpRequest>(&task.message_);
+                    const bool keep_alive = request && request->keep_alive;
+                    const bool head = request && request->method == "HEAD";
+                    task.onExpire_ = [weak, keep_alive, head]
                     {
                         if (auto c = weak.lock())
                         {
@@ -100,7 +103,7 @@ int main(int argc, char* argv[])
                             response.status = 503;
                             response.body = "{\"error\":{\"code\":\"QUEUE_TIMEOUT\",\"message\":\"QUEUE_"
                                             "TIMEOUT\",\"type\":\"modelgate_error\"}}";
-                            c->sendRaw(response.serialize());
+                            c->sendRaw(response.serialize(keep_alive, head));
                             c->finishResponse();
                         }
                     };
@@ -115,9 +118,23 @@ int main(int argc, char* argv[])
             {
                 const auto& req = std::any_cast<const HttpRequest&>(message);
                 std::weak_ptr<Connection> weak=conn;
-                service.Process(req,[conn](const std::string& bytes){return conn->sendRaw(bytes);},
-                    [conn]{conn->finishResponse();},[weak]{auto c=weak.lock();return c && c->requestAlive();},
-                    [conn](const std::string& bytes){return conn->trySendRaw(bytes);}, [conn]{conn->close();});
+                service.Process(
+                    req,
+                    [conn](const std::string &bytes)
+                    {
+                        if (conn->sendRaw(bytes))
+                            return true;
+                        conn->close();
+                        return false;
+                    },
+                    [conn] { conn->finishResponse(); },
+                    [weak]
+                    {
+                        auto c = weak.lock();
+                        return c && c->requestAlive();
+                    },
+                    [conn](const std::string &bytes) { return conn->trySendRaw(bytes); },
+                    [conn] { conn->close(); });
             }
             catch (const std::bad_any_cast&)
             {
@@ -125,7 +142,12 @@ int main(int argc, char* argv[])
                 response.status = 500;
                 response.body = "{\"error\":\"BAD_MESSAGE_TYPE\"}";
                 conn->sendRaw(response.serialize());
-                conn->finishResponse();
+                conn->finishResponse(false);
+            }
+            catch (...)
+            {
+                conn->close();
+                throw;
             }
         });
 

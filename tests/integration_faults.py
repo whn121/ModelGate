@@ -107,7 +107,8 @@ def main():
                     raw.sendall(('GET /healthz HTTP/1.1\r\n' + headers + '\r\n\r\n').encode())
                     assert raw.recv(512).startswith(b'HTTP/1.1 400')
             with socket.create_connection(('127.0.0.1', p), timeout=2) as raw:
-                raw.sendall(b'GET /healthz HTTP/1.1\r\nHost: x\r\n\r\nGET /healthz HTTP/1.1\r\nHost: x\r\n\r\n')
+                raw.sendall(b'GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'
+                            b'GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n')
                 payload = b''
                 while part := raw.recv(4096):
                     payload += part

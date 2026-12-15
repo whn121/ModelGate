@@ -131,7 +131,10 @@ ParseResult HttpProtocol::parse(Buffer &buffer)
                 return ParseResult::ERROR;
         if (name == "host" && value.empty())
             return ParseResult::ERROR;
-        req.headers[name] = value;
+        if (name == "connection" && req.headers.count(name))
+            req.headers[name] += "," + value;
+        else
+            req.headers[name] = value;
     }
 
     if (req.headers.count("transfer-encoding"))
@@ -139,6 +142,21 @@ ParseResult HttpProtocol::parse(Buffer &buffer)
 
     if (req.version == "HTTP/1.1" && !req.headers.count("host"))
         return ParseResult::ERROR;
+
+    req.keep_alive = req.version == "HTTP/1.1";
+    if (req.keep_alive)
+    {
+        std::istringstream connection(req.header("connection"));
+        std::string token;
+        while (std::getline(connection, token, ','))
+        {
+            if (lower(trim(token)) == "close")
+            {
+                req.keep_alive = false;
+                break;
+            }
+        }
+    }
 
     std::size_t content_length = 0;
     auto it = req.headers.find("content-length");

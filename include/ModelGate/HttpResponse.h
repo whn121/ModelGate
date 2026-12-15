@@ -53,18 +53,22 @@ struct HttpResponse
         }
     }
 
-    std::string serialize() const
+    std::string serialize(bool keep_alive = false, bool head = false) const
     {
         std::string out;
         out.reserve(body.size() + 256);
         out += "HTTP/1.1 " + std::to_string(status) + " " + reason(status) + "\r\n";
         out += "Content-Type: " + content_type + "\r\n";
-        out += "Content-Length: " + std::to_string(body.size()) + "\r\n";
-        out += "Connection: close\r\n";
+        const bool content_allowed = status >= 200 && status != 204 && status != 304;
+        if (content_allowed)
+            out += "Content-Length: " + std::to_string(status == 205 ? 0 : body.size()) + "\r\n";
+        if (!keep_alive)
+            out += "Connection: close\r\n";
         for (const auto &h : headers)
             out += h.first + ": " + h.second + "\r\n";
         out += "\r\n";
-        out += body;
+        if (!head && content_allowed && status != 205)
+            out += body;
         return out;
     }
 };

@@ -59,6 +59,7 @@ class ModelGateService
     WorkThreadPool stream_pool_;
     std::unique_ptr<WorkThreadPool> batch_pool_;
     struct AsyncStream;
+    class AdmissionPermit;
     std::unique_ptr<AsyncUpstreamStreams> async_streams_;
     std::function<std::string()> pool_metrics_;
     DurationMetric queue_wait_, quota_acquire_, upstream_connect_, upstream_first_byte_, upstream_total_,
@@ -92,11 +93,17 @@ class ModelGateService
     void HealthLoop();
     void LeaseLoop();
     void ConfigLoop();
+    static std::string Bearer(const HttpRequest &);
     bool Authenticate(const HttpRequest &, const std::shared_ptr<Snapshot> &, nlohmann::json &agent,
                       bool *source_limited = nullptr);
     HttpResponse Admin(const HttpRequest &, const std::shared_ptr<Snapshot> &);
+    void StartAsyncStream(const std::shared_ptr<RequestContext> &, const std::shared_ptr<Snapshot> &,
+                          const std::shared_ptr<Lease> &, std::shared_ptr<AdmissionPermit>,
+                          std::shared_ptr<AdmissionPermit>, std::string, Sink, Sink, std::function<void()>,
+                          std::function<void()>);
     void Execute(const std::shared_ptr<RequestContext> &, const std::shared_ptr<Snapshot> &,
-                 const std::shared_ptr<Lease> &, std::string, Sink, std::function<void()>);
+                 const std::shared_ptr<Lease> &, std::string, Sink, std::function<void()>,
+                 const std::function<void()> &);
     bool StartAttempt(RequestContext &, const UpstreamConfig &, const Lease &);
     void FinishAttempt(RequestContext &, int status, bool not_sent, bool usage_final);
     void ObserveUpstream(const UpstreamTimings &, std::chrono::steady_clock::time_point start);

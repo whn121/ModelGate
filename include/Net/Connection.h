@@ -39,7 +39,7 @@ public:
     bool sendRaw(std::string data);
     // All-or-nothing reservation; false with live connection means backpressure.
     bool trySendRaw(std::string data);
-    void finishResponse();
+    void finishResponse(bool allow_reuse = true);
     bool requestAlive() const { return isConnected() && !peerReadClosed_.load(); }
     void configureOutput(std::size_t high, int timeout_ms) { outputHigh_=high; outputTimeoutMs_=timeout_ms; }
     void configureReceive(int timeout_ms)
@@ -125,14 +125,15 @@ private:
     // 对端已经关闭发送方向, 但本端可能仍需处理已收到的请求并发送响应。
     // 所属 EventLoop 写入，IO 和业务线程读取；FIN 会取消正在执行的请求。
     std::atomic<bool> peerReadClosed_{false};
-    bool requestDispatched_ = false, responseFinished_ = false;
+    bool requestDispatched_ = false, responseFinished_ = false, keepAlive_ = false;
     std::mutex outputMutex_;
     std::condition_variable outputCv_;
     std::atomic<std::size_t> outstandingBytes_{0};
     std::size_t outputHigh_=256*1024;
     int outputTimeoutMs_=5000;
     int receiveTimeoutMs_ = 10000;
-    std::chrono::steady_clock::time_point acceptedAt_ = std::chrono::steady_clock::now(), firstByte_{};
+    std::chrono::steady_clock::time_point receiveStart_ = std::chrono::steady_clock::now(), firstByte_{},
+                                          lastRead_{};
     std::atomic<long long> responseDeadlineNs_{0};
 
     // 已投递但尚未执行的发送回调数量。配合上面,防止任务刚投递到eventloop就关闭,然后看task没任务直接退出
@@ -149,7 +150,8 @@ private:
 
     void handleTaskSubmitFailure(TaskQueue::PushResult result); // 处理工作线程池拒绝任务：停止调度、取消等待任务并请求关闭
 
-    void maybeFinishAfterPeerEof(); // 专门负责判断 对端发送方向关闭后, 业务任务是否完成,待执行发送回调是否归零, 以及响应缓冲是否排空,都满足进入关闭流程
+    void advanceAfterResponse();
+    bool readingAllowed() const;
 
     BusinessHandler businessHandler_;
 
@@ -198,5 +200,5 @@ private:
     bool readPausedForBackpressure_ = false;
 
     // 根据发送队列水位, 决定暂停还是恢复读事件
-    void updateReadInterestForBackpressure();
+    void updateReadInterest();
 };

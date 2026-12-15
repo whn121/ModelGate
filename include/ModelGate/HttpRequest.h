@@ -13,6 +13,7 @@ struct HttpRequest
     std::string version;
     std::unordered_map<std::string, std::string> headers;
     std::string body;
+    bool keep_alive = false;
 
     std::string header(const std::string &name) const
     {

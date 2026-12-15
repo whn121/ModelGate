@@ -34,6 +34,10 @@ set(MODELGATE_CORE
     src/ModelGate/UpstreamRegistry.cpp
     src/ModelGate/UpstreamClient.cpp
     src/ModelGate/ModelGateService.cpp
+    src/ModelGate/ModelGateAuthentication.cpp
+    src/ModelGate/ModelGateAdmission.cpp
+    src/ModelGate/ModelGateExecution.cpp
+    src/ModelGate/ModelGateFinalization.cpp
     src/ModelGate/RequestContext.cpp
     src/ModelGate/RedisPool.cpp
     src/ModelGate/TrafficController.cpp
@@ -161,6 +165,7 @@ if(Python3_Interpreter_FOUND)
     add_modelgate_integration(integration_quota integration_quota.py)
     add_modelgate_integration(integration_failover integration_failover.py)
     add_modelgate_integration(integration_bind integration_bind.py)
+    add_modelgate_integration(integration_keep_alive integration_keep_alive.py)
     add_modelgate_integration(integration_cli integration_cli.py)
     add_modelgate_integration(integration_faults integration_faults.py)
     set_tests_properties(integration_faults PROPERTIES TIMEOUT 60 LABELS "faults;load")

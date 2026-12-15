@@ -38,20 +38,20 @@ Connection::~Connection()
 void Connection::read()
 {
     // 对端EOF后不再读取, 但允许已收到的请求完成处理
-    if(state_ != State::Connected || peerReadClosed_ || readPausedForBackpressure_)
+    if (!readingAllowed())
     {
         return;
     }
 
     static constexpr size_t EXTRA_BUF_SIZE = 65536;
-    char extrabuf[EXTRA_BUF_SIZE] = {};
+    char extrabuf[EXTRA_BUF_SIZE];
 
     bool protocol_error = false;
     std::size_t turn_bytes=0;
 
     // 循环读到 EAGAIN：一次事件把内核缓冲区取干净，减少 epoll 唤醒次数。
     // 但每读一段就立刻解析，所以恶意 body_len 不会在解析前把输入缓冲撑大。
-    while (true)
+    while (readingAllowed())
     {
         if(turn_bytes>=256*1024)break; // LT epoll will reschedule; do not starve other fds.
         // 保证 Buffer 至少有一些可写空间
@@ -61,19 +61,22 @@ void Connection::read()
             writable = inBuffer_.writableBytes();
         }
 
-        struct  iovec vec[2];
+        // A single read can leave at most 64 KiB of the next request buffered.
+        writable = std::min(writable, EXTRA_BUF_SIZE);
+        struct iovec vec[2];
         vec[0].iov_base = inBuffer_.beginWrite();
         vec[0].iov_len  = writable;
         vec[1].iov_base = extrabuf;
-        vec[1].iov_len  = sizeof(extrabuf);
+        vec[1].iov_len = EXTRA_BUF_SIZE - writable;
 
         ssize_t n = readv(afd_, vec, 2);  // 一次性读两块
 
         if (n > 0)
         {
-            if (firstByte_ == std::chrono::steady_clock::time_point{})
-                firstByte_ = std::chrono::steady_clock::now();
-            if (timedOut(std::chrono::steady_clock::now()))
+            lastRead_ = std::chrono::steady_clock::now();
+            if (!requestDispatched_ && firstByte_ == std::chrono::steady_clock::time_point{})
+                firstByte_ = lastRead_;
+            if (timedOut(lastRead_))
             {
                 handleClose();
                 return;
@@ -109,8 +112,7 @@ void Connection::read()
 
             // 停止读事件关注, 避免半关闭后反复触发读事件
             outputCv_.notify_all();
-            channel_->disableReading();
-            loop_->updateChannelEvent(channel_.get(), channel_->getEvents());
+            updateReadInterest();
             break;
         }
 
@@ -130,14 +132,20 @@ void Connection::read()
     }
 
     // EOF 后检查业务任务与输出是否全部排空。
-    maybeFinishAfterPeerEof();
+    advanceAfterResponse();
 }
 
 // 解析缓冲里所有完整帧并投递业务任务。
 // 返回 false 表示连接已进入关闭流程（协议错误），调用方应停止继续读。
 bool Connection::drainFrames()
 {
-    if(requestDispatched_) { inBuffer_.moveReadPtr(inBuffer_.getreadable()); return true; }
+    if (requestDispatched_)
+    {
+        if (!keepAlive_)
+            inBuffer_.moveReadPtr(inBuffer_.getreadable());
+        updateReadInterest();
+        return true;
+    }
     while (true)
     {
         ParseResult res = protocol_->parse(inBuffer_);
@@ -156,7 +164,10 @@ bool Connection::drainFrames()
             task.message_ = protocol_->getMessage();  // 取出解析好的请求消息
 
             if (auto *request = std::any_cast<HttpRequest>(&task.message_))
+            {
                 request->received_at = firstByte_;
+                keepAlive_ = request->keep_alive;
+            }
             if(taskInitializer_)taskInitializer_(task,peer_address_);
             auto msg = std::move(task.message_);
             auto handler = businessHandler_;          // 复制一份，避免成员被并发改
@@ -185,9 +196,11 @@ bool Connection::drainFrames()
                 }
             };
 
+            protocol_->reset();
+            if (!keepAlive_)
+                inBuffer_.moveReadPtr(inBuffer_.getreadable());
+            updateReadInterest();
             enqueueTask(std::move(task));
-            protocol_->reset();  // 释放已取出的解析状态；本连接不接收第二个请求
-            inBuffer_.moveReadPtr(inBuffer_.getreadable());
             return true;
         }
 
@@ -197,10 +210,10 @@ bool Connection::drainFrames()
             auto errResp = protocol_->getErrorResponse();
             if (errResp.has_value())
             {
-                sendResponse(errResp.value());   // 发送错误响应给客户端
-                protocol_->reset();
                 requestDispatched_ = true;
-                finishResponse();
+                protocol_->reset();
+                sendResponse(errResp.value());
+                finishResponse(false);
             }
             else
             {
@@ -273,12 +286,12 @@ void Connection::write()
 
     // 发送进度可能把队列从高水位降到低水位, 这时要恢复读取
     // 注意：不管 outBuffer_ 是否排空都要检查, 部分发送也会让水位下降
-    updateReadInterestForBackpressure();
+    updateReadInterest();
 
     // 如果对端已经EOF, 检查能否完成最终关闭
     if (outBuffer_.getreadable() == 0)
     {
-        maybeFinishAfterPeerEof();
+        advanceAfterResponse();
     }
 }
 
@@ -416,9 +429,19 @@ bool Connection::trySendRaw(std::string data)
     outputCv_.notify_all();
     return false;
 }
-void Connection::finishResponse() {
-    std::weak_ptr<Connection> weak=shared_from_this();
-    loop_->runInLoop([weak]{if(auto self=weak.lock()){self->responseFinished_=true; self->maybeFinishAfterPeerEof();}});
+void Connection::finishResponse(bool allow_reuse)
+{
+    std::weak_ptr<Connection> weak = shared_from_this();
+    loop_->runInLoop(
+        [weak, allow_reuse]
+        {
+            if (auto self = weak.lock())
+            {
+                self->keepAlive_ = self->keepAlive_ && allow_reuse;
+                self->responseFinished_ = true;
+                self->advanceAfterResponse();
+            }
+        });
 }
 
 // 在 IO 线程里：把字节放进发送队列 → flush → 检查 EOF 收尾
@@ -458,7 +481,7 @@ void Connection::enqueueEncoded(std::string data)
     flushSendQueue();
 
     // flush 后再次检查：若已排空，可以完成 EOF 收尾；若仍有数据，检查会返回
-    maybeFinishAfterPeerEof();
+    advanceAfterResponse();
 }
 
 Channel* Connection::getChannel()
@@ -608,16 +631,10 @@ void Connection::handleClose()
     }
 }
 
-void Connection::maybeFinishAfterPeerEof()
+void Connection::advanceAfterResponse()
 {
-    // 只处理对端发送方向已关闭、但连接尚未关闭的情况。
-    // 本函数由所属 EventLoop 线程调用。
-    if ((!peerReadClosed_ && !responseFinished_) || state_ != State::Connected)
-    {
+    if (!isConnected() || (requestDispatched_ ? !responseFinished_ : !peerReadClosed_))
         return;
-    }
-
-    if(requestDispatched_ && !responseFinished_) return;
     // 条件一：没有正在执行或等待中的业务任务。
     bool tasksDrained = false;
 
@@ -656,8 +673,28 @@ void Connection::maybeFinishAfterPeerEof()
         return;
     }
 
-    // 业务与输出均排空，可以进入最终关闭流程。
-    handleClose();
+    if (peerReadClosed_ || !keepAlive_)
+    {
+        handleClose();
+        return;
+    }
+
+    // Only the owning loop can advance the HTTP exchange. A later request
+    // gets its own deadlines and cannot overwrite the previous response.
+    requestDispatched_ = false;
+    responseFinished_ = false;
+    keepAlive_ = false;
+    responseDeadlineNs_ = 0;
+    firstByte_ = inBuffer_.getreadable() ? lastRead_ : std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    receiveStart_ = firstByte_ == std::chrono::steady_clock::time_point{} ? now : firstByte_;
+    if (timedOut(now))
+    {
+        handleClose();
+        return;
+    }
+    updateReadInterest();
+    (void)drainFrames();
 }
 
 void Connection::finishClose()
@@ -761,8 +798,12 @@ void Connection::handleTaskSubmitFailure(TaskQueue::PushResult result)
         cancelledTasks.pop();
     }
 
-    const std::string body="{\"error\":{\"code\":\"WORK_QUEUE_FULL\",\"message\":\"WORK_QUEUE_FULL\",\"type\":\"modelgate_error\"}}";
-    sendRaw("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body);finishResponse();
+    const std::string body = "{\"error\":{\"code\":\"WORK_QUEUE_FULL\",\"message\":\"WORK_QUEUE_FULL\","
+                             "\"type\":\"modelgate_error\"}}";
+    sendRaw("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nConnection: "
+            "close\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\n\r\n" + body);
+    finishResponse(false);
 }
 
 void Connection::enqueueTask(Task task)
@@ -920,7 +961,7 @@ void Connection::onTaskComplete()
         {
             if (auto self = weakself.lock())
             {
-                self->maybeFinishAfterPeerEof();
+                self->advanceAfterResponse();
             }
         });
 
@@ -988,46 +1029,43 @@ void Connection::flushSendQueue()
 
     // 追加数据可能把队列推过高水位, 这时暂停读取
     // 放在 enableWriting 之后, 这样 disableReading 时 epoll 里还保留 EPOLLOUT
-    updateReadInterestForBackpressure();
+    updateReadInterest();
 }
 
-void Connection::updateReadInterestForBackpressure()
+bool Connection::readingAllowed() const
 {
-    // 只有正常连接才调整读事件, Closing/Closed 阶段不碰 channel
-    if (state_ != State::Connected)
-    {
+    // TCP provides backpressure while a bounded prefix of a pipelined request
+    // waits for the current response to finish.
+    return isConnected() && !peerReadClosed_ && !readPausedForBackpressure_ &&
+           !(requestDispatched_ && keepAlive_ && inBuffer_.getreadable() != 0);
+}
+
+void Connection::updateReadInterest()
+{
+    if (!isConnected())
         return;
-    }
 
-    const size_t pendingBytes = outBuffer_.getreadable();
-
-    // 涨过高水位：暂停读取, 让 TCP 窗口自己收缩
-    if (!readPausedForBackpressure_ && pendingBytes >= SEND_SOFT_HIGH_WATER)
-    {
+    const auto pending = outBuffer_.getreadable();
+    if (pending >= SEND_SOFT_HIGH_WATER)
         readPausedForBackpressure_ = true;
-        channel_->disableReading();
-        loop_->updateChannelEvent(channel_.get(), channel_->getEvents());
-
-        LOG_INFO("Connection fd=" + std::to_string(afd_)
-            + " send queue high, pause reading");
-    }
-    // 降到低水位：恢复读取
-    else if (readPausedForBackpressure_ && pendingBytes <= SEND_SOFT_LOW_WATER)
-    {
+    else if (pending <= SEND_SOFT_LOW_WATER)
         readPausedForBackpressure_ = false;
-        channel_->enableReading();
-        loop_->updateChannelEvent(channel_.get(), channel_->getEvents());
 
-        LOG_INFO("Connection fd=" + std::to_string(afd_)
-            + " send queue low, resume reading");
-    }
+    const bool enable = readingAllowed();
+    if (enable == static_cast<bool>(channel_->getEvents() & EPOLLIN))
+        return;
+    if (enable)
+        channel_->enableReading();
+    else
+        channel_->disableReading();
+    loop_->updateChannelEvent(channel_.get(), channel_->getEvents());
 }
 
 bool Connection::timedOut(std::chrono::steady_clock::time_point now) const
 {
     // Called only by the owning loop. Absolute receive time cannot be refreshed by drip traffic.
     if (!requestDispatched_)
-        return now - acceptedAt_ >= std::chrono::milliseconds(receiveTimeoutMs_);
+        return now - receiveStart_ >= std::chrono::milliseconds(receiveTimeoutMs_);
     const auto deadline = responseDeadlineNs_.load();
     return deadline && now.time_since_epoch() >= std::chrono::nanoseconds(deadline);
 }
