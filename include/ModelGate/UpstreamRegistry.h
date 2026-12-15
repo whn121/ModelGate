@@ -1,5 +1,5 @@
 #pragma once
-#include "ModelGateConfig.h"
+#include "UpstreamClient.h"
 #include <chrono>
 #include <mutex>
 #include <optional>
@@ -9,13 +9,15 @@ class UpstreamRegistry
 {
   public:
     explicit UpstreamRegistry(std::vector<UpstreamConfig>, int failures = 3, int open_ms = 5000,
-                              int probes = 1);
+                              int probes = 1, int load_stale_ms = 0);
     std::optional<UpstreamConfig> Pick(const std::string &, const std::vector<std::string> &exclude = {});
     bool HasModel(const std::string &) const;
     std::vector<std::string> Models() const;
     std::size_t HealthyCount() const;
     void MarkHealthy(const std::string &, bool);
     void Report(const std::string &, bool failure, std::uint64_t epoch = 0, bool neutral = false);
+    void UpdateLoad(const std::string &, const LlamaLoadSample &);
+    std::string RoutingMetrics() const;
     nlohmann::json Status() const;
 
   private:
@@ -26,6 +28,8 @@ class UpstreamRegistry
         int failures = 0, half_active = 0;
         std::uint64_t epoch = 0;
         long long route_credit = 0;
+        std::optional<LlamaLoadSample> load;
+        unsigned picks_since_sample = 0;
         enum
         {
             CLOSED,
@@ -36,6 +40,7 @@ class UpstreamRegistry
     };
     std::vector<Entry> upstreams_;
     mutable std::mutex mutex_;
-    int failure_limit_, open_ms_, probes_;
+    int failure_limit_, open_ms_, probes_, load_stale_ms_;
+    unsigned long long least_load_picks_ = 0, weighted_fallback_picks_ = 0;
 };
 } // namespace modelgate

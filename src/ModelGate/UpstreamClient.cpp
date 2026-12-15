@@ -1,15 +1,17 @@
 #include "UpstreamClient.h"
 #include <algorithm>
 #include <atomic>
-#include <condition_variable>
-#include <list>
-#include <unordered_map>
-#include <thread>
 #include <cctype>
+#include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <curl/curl.h>
+#include <list>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
+#include <thread>
+#include <unordered_map>
 namespace modelgate
 {
 namespace
@@ -446,6 +448,93 @@ bool UpstreamClient::Probe(const UpstreamConfig &u, int ms)
     catch (...)
     {
         return false;
+    }
+}
+std::optional<LlamaLoadSample> UpstreamClient::SampleLlamaLoad(const UpstreamConfig &upstream)
+{
+    auto origin = upstream;
+    while (!origin.base_url.empty() && origin.base_url.back() == '/')
+        origin.base_url.pop_back();
+    const auto scheme = origin.base_url.find("://");
+    if (scheme == std::string::npos)
+        return std::nullopt;
+    const auto path = origin.base_url.find('/', scheme + 3);
+    if (path != std::string::npos)
+    {
+        if (origin.base_url.substr(path) != "/v1")
+            return std::nullopt;
+        origin.base_url.resize(path);
+    }
+    origin.timeout_ms = 200;
+    auto get = [&](const char *endpoint) -> std::optional<std::string>
+    {
+        Transfer transfer;
+        transfer.max_bytes = 128 * 1024;
+        if (!Setup(transfer, origin, endpoint, nullptr) || curl_easy_perform(transfer.curl) != CURLE_OK ||
+            transfer.status != 200)
+            return std::nullopt;
+        return std::move(transfer.body);
+    };
+    try
+    {
+        LlamaLoadSample sample;
+        sample.sampled_at = std::chrono::steady_clock::now();
+        const auto metrics = get("/metrics");
+        if (!metrics)
+            return std::nullopt;
+        std::optional<unsigned> deferred, processing;
+        std::istringstream lines(*metrics);
+        std::string line;
+        while (std::getline(lines, line))
+        {
+            std::istringstream fields(line);
+            std::string name;
+            fields >> name;
+            if (name != "llamacpp:requests_deferred" && name != "llamacpp:requests_processing")
+                continue;
+            auto &count = name == "llamacpp:requests_deferred" ? deferred : processing;
+            double value = 0;
+            if (count || !(fields >> value) || !std::isfinite(value) || value < 0 || value > 1000000 ||
+                std::floor(value) != value)
+                return std::nullopt;
+            count = static_cast<unsigned>(value);
+        }
+        if (!deferred || !processing)
+            return std::nullopt;
+
+        const auto slots_body = get("/slots");
+        if (!slots_body)
+            return std::nullopt;
+        const auto slots = nlohmann::json::parse(*slots_body);
+        if (!slots.is_array() || slots.empty() || slots.size() > 1024 || *processing > slots.size())
+            return std::nullopt;
+        double capacity = 0, occupied = 0;
+        for (const auto &slot : slots)
+        {
+            const auto &context = slot.at("n_ctx");
+            const bool active = slot.at("is_processing").get<bool>();
+            if (!context.is_number_integer() || context <= 0 || context > 1000000000)
+                return std::nullopt;
+            const auto limit = context.get<double>();
+            capacity += limit;
+            // Idle slots can retain an evictable prefix. Exclude it from active pressure.
+            if (active)
+            {
+                const auto &tokens = slot.at("n_prompt_tokens");
+                if (!tokens.is_number_integer() || tokens < 0 || tokens > context)
+                    return std::nullopt;
+                occupied += tokens.get<double>();
+            }
+        }
+        sample.deferred = *deferred;
+        sample.processing = *processing;
+        sample.slots = static_cast<unsigned>(slots.size());
+        sample.context_fraction = occupied / capacity;
+        return sample;
+    }
+    catch (...)
+    {
+        return std::nullopt;
     }
 }
 StreamResult UpstreamClient::Stream(const UpstreamConfig &u, const std::string &body,

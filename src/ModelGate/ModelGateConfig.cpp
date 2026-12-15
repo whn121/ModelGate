@@ -133,6 +133,9 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
         return bad("INVALID_THREAD_COUNT");
     if (c.health_interval_ms < 200 || c.health_interval_ms > 3600000)
         return bad("INVALID_HEALTH_INTERVAL");
+    if (c.routing.sample_interval_ms < 500 || c.routing.sample_interval_ms > 60000 ||
+        c.routing.sample_stale_ms < 2 * c.routing.sample_interval_ms || c.routing.sample_stale_ms > 300000)
+        return bad("INVALID_ROUTING_SAMPLE_INTERVAL");
     if (c.batch_threads < 1 || c.batch_threads > 64 || c.batch_admission_limit < 0 ||
         c.batch_concurrency < 0 || ((c.batch_admission_limit == 0) != (c.batch_concurrency == 0)) ||
         (c.batch_concurrency &&
@@ -295,11 +298,15 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
                                                       "work_queue",
                                                       "stream_queue",
                                                       "stream_admission_limit",
-                                                      "batch_admission_limit", "batch_threads", "batch_concurrency",
+                                                      "batch_admission_limit",
+                                                      "batch_threads",
+                                                      "batch_concurrency",
                                                       "batch_tpm_limit",
                                                       "weight",
                                                       "queue_timeout_ms",
                                                       "health_interval_ms",
+                                                      "sample_interval_ms",
+                                                      "sample_stale_ms",
                                                       "rpm_limit",
                                                       "tpm_limit",
                                                       "max_concurrency",
@@ -367,6 +374,13 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.control_threads = l.value("control_threads", c.control_threads);
         c.control_queue = l.value("control_queue", c.control_queue);
         c.control_timeout_ms = l.value("control_timeout_ms", c.control_timeout_ms);
+        const auto routing = r.value("routing", json::object());
+        const auto policy = routing.value("policy", std::string("weighted_round_robin"));
+        if (policy != "weighted_round_robin" && policy != "llama_least_load")
+            throw std::invalid_argument("INVALID_ROUTING_POLICY");
+        c.routing.llama_least_load = policy == "llama_least_load";
+        c.routing.sample_interval_ms = routing.value("sample_interval_ms", c.routing.sample_interval_ms);
+        c.routing.sample_stale_ms = routing.value("sample_stale_ms", c.routing.sample_stale_ms);
         auto sync = r.value("config_sync", json::object());
         c.config_poll_ms = sync.value("poll_ms", c.config_poll_ms);
         c.config_stale_ms = sync.value("stale_ms", c.config_stale_ms);
@@ -528,6 +542,10 @@ json ConfigJson(const ModelGateConfig &c)
                {{"rpm", c.agent_defaults.rpm},
                 {"tpm", c.agent_defaults.tpm},
                 {"concurrency", c.agent_defaults.concurrency}}}}},
+            {"routing",
+             {{"policy", c.routing.llama_least_load ? "llama_least_load" : "weighted_round_robin"},
+              {"sample_interval_ms", c.routing.sample_interval_ms},
+              {"sample_stale_ms", c.routing.sample_stale_ms}}},
             {"config_sync", {{"poll_ms", c.config_poll_ms}, {"stale_ms", c.config_stale_ms}}},
             {"logging", {{"path", c.log_path}, {"level", c.log_level}}},
             {"auth",

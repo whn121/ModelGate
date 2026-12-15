@@ -3,8 +3,15 @@
 #include "RequestContext.h"
 #include <functional>
 #include <memory>
+#include <optional>
 namespace modelgate
 {
+struct LlamaLoadSample
+{
+    unsigned deferred = 0, processing = 0, slots = 0;
+    double context_fraction = 0;
+    std::chrono::steady_clock::time_point sampled_at;
+};
 struct UpstreamTimings
 {
     double connect = 0, first_byte = 0, first_body = 0, total = 0;
@@ -30,6 +37,7 @@ class UpstreamClient
                                      const std::shared_ptr<RequestContext> & = {},
                                      std::size_t max_bytes = 8 * 1024 * 1024);
     static bool Probe(const UpstreamConfig &, int timeout_ms = 2000);
+    static std::optional<LlamaLoadSample> SampleLlamaLoad(const UpstreamConfig &);
     using HeaderSink = std::function<bool(int, const std::string &)>;
     using DataSink = std::function<bool(const char *, std::size_t)>;
     static StreamResult Stream(const UpstreamConfig &, const std::string &, const HeaderSink &,

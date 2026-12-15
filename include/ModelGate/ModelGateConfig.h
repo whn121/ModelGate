@@ -40,6 +40,11 @@ struct ModelGateConfig
     std::string log_path = "modelgate.log", log_level = "INFO";
     std::string admin_key_env = "MODELGATE_ADMIN_KEY";
     int retry_attempts = 2, circuit_failures = 3, circuit_open_ms = 5000, half_open_probes = 1;
+    struct Routing
+    {
+        bool llama_least_load = false;
+        int sample_interval_ms = 1000, sample_stale_ms = 5000;
+    } routing;
     Limits agent_defaults;
     nlohmann::json agents = nlohmann::json::array(), models = nlohmann::json::array();
     struct Redis

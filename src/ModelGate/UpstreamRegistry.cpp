@@ -2,8 +2,8 @@
 #include <algorithm>
 namespace modelgate
 {
-UpstreamRegistry::UpstreamRegistry(std::vector<UpstreamConfig> u, int f, int ms, int p)
-    : failure_limit_(f), open_ms_(ms), probes_(p)
+UpstreamRegistry::UpstreamRegistry(std::vector<UpstreamConfig> u, int f, int ms, int p, int load_stale_ms)
+    : failure_limit_(f), open_ms_(ms), probes_(p), load_stale_ms_(load_stale_ms)
 {
     for (auto &v : u)
     {
@@ -16,12 +16,13 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
                                                      const std::vector<std::string> &exclude)
 {
     std::lock_guard<std::mutex> g(mutex_);
-    Entry *chosen = nullptr;
+    Entry *weighted = nullptr, *least = nullptr;
+    double least_score = 0;
+    bool all_fresh = load_stale_ms_ > 0;
     long long total_weight = 0;
     const auto now = std::chrono::steady_clock::now();
-    for (size_t i = 0; i < upstreams_.size(); ++i)
+    for (auto &e : upstreams_)
     {
-        auto &e = upstreams_[i];
         if (e.config.model != model || std::find(exclude.begin(), exclude.end(), e.config.name) != exclude.end())
             continue;
         if (!e.config.enabled || !e.healthy)
@@ -44,13 +45,38 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
             e.route_credit += e.config.weight;
             total_weight += e.config.weight;
         }
-        if (!chosen || (exclude.empty() ? e.route_credit > chosen->route_credit
-                                        : e.config.weight > chosen->config.weight))
-            chosen = &e;
+        const auto priority = [&](const Entry &entry)
+        { return exclude.empty() ? entry.route_credit : static_cast<long long>(entry.config.weight); };
+        if (!weighted || priority(e) > priority(*weighted))
+            weighted = &e;
+        if (!all_fresh)
+            continue;
+        if (!e.load || now - e.load->sampled_at >= std::chrono::milliseconds(load_stale_ms_))
+        {
+            all_fresh = false;
+            continue;
+        }
+        const auto &load = *e.load;
+        const double score =
+            (static_cast<double>(load.deferred) + load.processing + e.picks_since_sample) / load.slots +
+            load.context_fraction;
+        if (!least || score < least_score || (score == least_score && priority(e) > priority(*least)))
+        {
+            least = &e;
+            least_score = score;
+        }
     }
-    if (!chosen)
+    if (!weighted)
         return std::nullopt;
-    chosen->route_credit -= total_weight;
+    // Advance the weighted schedule on every first attempt so a fallback is immediately usable.
+    weighted->route_credit -= total_weight;
+    auto *chosen = all_fresh ? least : weighted;
+    if (load_stale_ms_ > 0)
+    {
+        ++(all_fresh ? least_load_picks_ : weighted_fallback_picks_);
+        if (chosen->load && chosen->picks_since_sample < 1000000)
+            ++chosen->picks_since_sample;
+    }
     if (chosen->circuit == Entry::HALF_OPEN)
         ++chosen->half_active;
     auto config = chosen->config;
@@ -88,7 +114,11 @@ void UpstreamRegistry::MarkHealthy(const std::string &name, bool ok)
     std::lock_guard<std::mutex> g(mutex_);
     for (auto &e : upstreams_)
         if (e.config.name == name)
+        {
+            if (!ok)
+                e.load.reset();
             e.healthy = ok;
+        }
 }
 void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_t epoch, bool neutral)
 {
@@ -118,6 +148,27 @@ void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_
                 e.circuit = Entry::CLOSED;
             }
         }
+}
+void UpstreamRegistry::UpdateLoad(const std::string &name, const LlamaLoadSample &sample)
+{
+    if (sample.slots == 0)
+        return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto &e : upstreams_)
+        if (e.config.name == name && e.healthy && (!e.load || e.load->sampled_at < sample.sampled_at))
+        {
+            e.load = sample;
+            e.picks_since_sample = 0;
+        }
+}
+std::string UpstreamRegistry::RoutingMetrics() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return "# TYPE modelgate_routing_least_load_picks_total counter\n"
+           "modelgate_routing_least_load_picks_total " + std::to_string(least_load_picks_) +
+           "\n# TYPE modelgate_routing_weighted_fallback_picks_total counter\n"
+           "modelgate_routing_weighted_fallback_picks_total " + std::to_string(weighted_fallback_picks_) +
+           "\n";
 }
 nlohmann::json UpstreamRegistry::Status() const
 {

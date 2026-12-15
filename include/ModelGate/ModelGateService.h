@@ -67,7 +67,7 @@ class ModelGateService
     std::atomic<long long> latency_us_{0}, latency_count_{0};
 
     std::atomic<bool> stopping_{false}, stopped_{false};
-    std::thread health_thread_, lease_thread_, config_thread_;
+    std::thread health_thread_, lease_thread_, config_thread_, load_thread_;
     std::mutex wait_mutex_, admin_mutex_, metrics_mutex_, auth_mutex_;
     std::condition_variable wake_;
     struct AuthSource
@@ -91,6 +91,7 @@ class ModelGateService
     std::shared_ptr<Snapshot> SnapshotNow() const;
     void Publish(const ModelGateConfig &, long long);
     void HealthLoop();
+    void LoadLoop();
     void LeaseLoop();
     void ConfigLoop();
     static std::string Bearer(const HttpRequest &);

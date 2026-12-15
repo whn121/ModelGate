@@ -50,8 +50,31 @@ static void CheckWeightedRouting()
     assert(router.Pick("public")->name == "stable");
 }
 
+static void CheckLlamaRouting()
+{
+    using namespace std::chrono;
+    using modelgate::LlamaLoadSample;
+    modelgate::UpstreamRegistry router({{"a", "m", "", ""}, {"b", "m", "", ""}}, 1, 1000, 1, 5000);
+    const auto now = steady_clock::now();
+    assert(router.Pick("m")->name == "a");
+    router.UpdateLoad("a", LlamaLoadSample{0, 1, 1, 0.6, now});
+    router.UpdateLoad("b", LlamaLoadSample{0, 1, 1, 0.1, now - seconds(6)});
+    assert(router.Pick("m")->name == "b"); // Stale peer makes the whole set fall back.
+    router.UpdateLoad("b", LlamaLoadSample{0, 1, 1, 0.1, now});
+    assert(router.Pick("m")->name == "b"); // Active context breaks the processing tie.
+    assert(router.Pick("m")->name == "a"); // A dispatch since the scrape raises the next score.
+    router.UpdateLoad("a", LlamaLoadSample{2, 1, 1, 0.0, now + microseconds(1)});
+    router.UpdateLoad("b", LlamaLoadSample{0, 1, 1, 0.7, now + microseconds(1)});
+    assert(router.Pick("m")->name == "b"); // Deferred requests outweigh context pressure here.
+    assert(router.Pick("m", {"b"})->name == "a");
+    router.Report("b", true);
+    assert(router.Pick("m")->name == "a");
+    assert(router.RoutingMetrics().find("weighted_fallback_picks_total 2") != std::string::npos);
+}
+
 int main()
 {
+    CheckLlamaRouting();
     CheckInterleavedModels();
     CheckWeightedRouting();
     modelgate::ModelGateConfig cfg;

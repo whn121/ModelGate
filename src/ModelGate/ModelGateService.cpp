@@ -128,8 +128,9 @@ void ModelGateService::Publish(const ModelGateConfig &c, long long v)
     if (previous && ConfigJson(previous->config)["upstreams"] == ConfigJson(c)["upstreams"])
         s->router = previous->router;
     else
-        s->router = std::make_shared<UpstreamRegistry>(c.upstreams, c.circuit_failures, c.circuit_open_ms,
-                                                       c.half_open_probes);
+        s->router = std::make_shared<UpstreamRegistry>(
+            c.upstreams, c.circuit_failures, c.circuit_open_ms, c.half_open_probes,
+            c.routing.llama_least_load ? c.routing.sample_stale_ms : 0);
     for (std::size_t a = 0; a < c.agents.size(); ++a)
         for (std::size_t k = 0; k < c.agents[a]["keys"].size(); ++k)
             s->key_index.emplace(c.agents[a]["keys"][k].at("digest").get<std::string>(),
@@ -146,6 +147,8 @@ void ModelGateService::StartHealthChecks()
     health_thread_ = std::thread([this] { HealthLoop(); });
     lease_thread_ = std::thread([this] { LeaseLoop(); });
     config_thread_ = std::thread([this] { ConfigLoop(); });
+    if (initial_.routing.llama_least_load)
+        load_thread_ = std::thread([this] { LoadLoop(); });
 }
 void ModelGateService::Stop()
 {
@@ -158,6 +161,8 @@ void ModelGateService::Stop()
         config_thread_.join();
     if (lease_thread_.joinable())
         lease_thread_.join();
+    if (load_thread_.joinable())
+        load_thread_.join();
     stream_pool_.stop();
     if (batch_pool_)
         batch_pool_->stop();
@@ -180,6 +185,42 @@ void ModelGateService::HealthLoop()
         std::unique_lock<std::mutex> g(wait_mutex_);
         wake_.wait_for(g, std::chrono::milliseconds(s->config.health_interval_ms),
                        [this] { return stopping_.load(); });
+    }
+}
+void ModelGateService::LoadLoop()
+{
+    auto wait_until = [this](std::chrono::steady_clock::time_point until)
+    {
+        std::unique_lock<std::mutex> lock(wait_mutex_);
+        wake_.wait_until(lock, until, [this] { return stopping_.load(); });
+    };
+    while (!stopping_)
+    {
+        const auto snapshot = SnapshotNow();
+        const auto cycle = std::chrono::steady_clock::now();
+        std::map<std::pair<std::string, std::string>, std::vector<const UpstreamConfig *>> endpoints;
+        for (const auto &upstream : snapshot->config.upstreams)
+            if (upstream.enabled)
+            {
+                auto base = upstream.base_url;
+                while (!base.empty() && base.back() == '/')
+                    base.pop_back();
+                endpoints[{base, upstream.api_key_env}].push_back(&upstream);
+            }
+        for (const auto &endpoint : endpoints)
+        {
+            if (stopping_ || SnapshotNow()->router != snapshot->router)
+                break;
+            const auto &aliases = endpoint.second;
+            const auto start = std::chrono::steady_clock::now();
+            if (const auto sample = UpstreamClient::SampleLlamaLoad(*aliases.front()))
+                for (const auto *alias : aliases)
+                    snapshot->router->UpdateLoad(alias->name, *sample);
+            // Bound global scrape pressure even with many upstreams. Slow peers consume
+            // the sampling budget and can age out of least-load independently of health.
+            wait_until(start + std::chrono::milliseconds(200));
+        }
+        wait_until(cycle + std::chrono::milliseconds(snapshot->config.routing.sample_interval_ms));
     }
 }
 void ModelGateService::ConfigLoop()
@@ -304,6 +345,7 @@ HttpResponse ModelGateService::Handle(const HttpRequest &r)
 std::string ModelGateService::MetricsText()
 {
     std::ostringstream o;
+    o << SnapshotNow()->router->RoutingMetrics();
     o << "# TYPE modelgate_pool_queued gauge\n# TYPE modelgate_pool_capacity gauge\n"
          "# TYPE modelgate_pool_queue_peak gauge\n# TYPE modelgate_pool_threads gauge\n"
          "# TYPE modelgate_pool_active gauge\n# TYPE modelgate_pool_rejected_total counter\n"

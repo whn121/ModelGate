@@ -37,6 +37,7 @@ int main()
         const auto path = write_config("good", kGood);
         assert(load(path, cfg, error));
         assert(cfg.upstreams.size() == 1);
+        assert(!cfg.routing.llama_least_load);
         std::remove(path.c_str());
     }
     {
@@ -88,6 +89,20 @@ int main()
         assert(!load(path, cfg, error));
         assert(error == "INVALID_HEALTH_INTERVAL");
         std::remove(path.c_str());
+    }
+    {
+        auto json = nlohmann::json::parse(kGood);
+        json["routing"] = {{"policy", "llama_least_load"}, {"sample_interval_ms", 500},
+                           {"sample_stale_ms", 1500}};
+        modelgate::ModelGateConfig cfg;
+        assert(modelgate::ParseConfig(json, cfg, error));
+        assert(cfg.routing.llama_least_load && cfg.routing.sample_stale_ms == 1500);
+        assert(modelgate::ConfigJson(cfg)["routing"] == json["routing"]);
+        json["routing"]["sample_stale_ms"] = 999;
+        assert(!modelgate::ParseConfig(json, cfg, error));
+        json["routing"]["sample_stale_ms"] = 1500;
+        json["routing"]["policy"] = "unknown";
+        assert(!modelgate::ParseConfig(json, cfg, error));
     }
     for (const std::string bad_url : {"http://:", "http://127.0.0.1:/v1",
                                       "http://127.0.0.1:70000/v1",
