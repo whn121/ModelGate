@@ -111,7 +111,6 @@ void Connection::read()
             peerReadClosed_ = true;
 
             // 停止读事件关注, 避免半关闭后反复触发读事件
-            outputCv_.notify_all();
             updateReadInterest();
             break;
         }
@@ -673,7 +672,7 @@ void Connection::advanceAfterResponse()
         return;
     }
 
-    if (peerReadClosed_ || !keepAlive_)
+    if (!requestDispatched_ || !keepAlive_)
     {
         handleClose();
         return;
@@ -688,13 +687,17 @@ void Connection::advanceAfterResponse()
     firstByte_ = inBuffer_.getreadable() ? lastRead_ : std::chrono::steady_clock::time_point{};
     const auto now = std::chrono::steady_clock::now();
     receiveStart_ = firstByte_ == std::chrono::steady_clock::time_point{} ? now : firstByte_;
-    if (timedOut(now))
+    // A fully buffered request already finished receiving while the previous
+    // response was in flight. Its original arrival time still governs queue
+    // and request deadlines. Apply the receive deadline if more bytes are needed.
+    if (!drainFrames())
+        return;
+    if (!requestDispatched_ && (peerReadClosed_ || timedOut(now)))
     {
         handleClose();
         return;
     }
     updateReadInterest();
-    (void)drainFrames();
 }
 
 void Connection::finishClose()

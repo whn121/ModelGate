@@ -40,7 +40,7 @@ public:
     // All-or-nothing reservation; false with live connection means backpressure.
     bool trySendRaw(std::string data);
     void finishResponse(bool allow_reuse = true);
-    bool requestAlive() const { return isConnected() && !peerReadClosed_.load(); }
+    bool requestAlive() const { return isConnected(); }
     void configureOutput(std::size_t high, int timeout_ms) { outputHigh_=high; outputTimeoutMs_=timeout_ms; }
     void configureReceive(int timeout_ms)
     {
@@ -123,8 +123,8 @@ private:
     std::atomic<State> state_ {State::Connected};
 
     // 对端已经关闭发送方向, 但本端可能仍需处理已收到的请求并发送响应。
-    // 所属 EventLoop 写入，IO 和业务线程读取；FIN 会取消正在执行的请求。
-    std::atomic<bool> peerReadClosed_{false};
+    // 仅由所属 EventLoop 访问。
+    bool peerReadClosed_ = false;
     bool requestDispatched_ = false, responseFinished_ = false, keepAlive_ = false;
     std::mutex outputMutex_;
     std::condition_variable outputCv_;

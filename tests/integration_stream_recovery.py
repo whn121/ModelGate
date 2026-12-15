@@ -15,7 +15,7 @@ import time
 from gateway_capacity import summarize, traffic
 from gateway_traffic_experiment import BURST, DONE, FIRST, JSON, STREAM, MixedUpstream, metrics, mixed_upstream, ms, post
 from integration_tenant_platform import BATCH, configure, gateway
-from support import Processes, chat, eventually, services
+from support import Processes, abort_http, chat, eventually, services
 
 RATE, SECONDS = 25, 1.5
 DRAIN_SECONDS = 3
@@ -119,9 +119,8 @@ def run_wave(targets, pids, upstream, sql, seed, emit):
             online = pool.submit(traffic, targets, RATE, seed, SECONDS)
             time.sleep(.2)  # Leave some online traffic on both sides of the fault boundary.
             injected = time.monotonic()
-            early.close()
-            blocked_response.close()
-            paused.close()
+            abort_http(early)
+            abort_http(paused, blocked_response)
             FaultUpstream.truncate.set()
             wire = {}
             for name, response in zip(('truncated', 'timed-out'), long_responses):

@@ -6,8 +6,8 @@ Channel::~Channel() = default;
 
 void Channel::handleEvent(uint32_t events)
 {
-    // 真正的socket错误, 走统一关闭流程
-    if (events & EPOLLERR)
+    // A socket error or full hangup makes the connection unusable.
+    if (events & (EPOLLERR | EPOLLHUP))
     {
         LOG_WARN("Channel error on fd=" + std::to_string(fd_) + " events=" + std::to_string(events));
 
@@ -16,9 +16,8 @@ void Channel::handleEvent(uint32_t events)
         return;
     }
 
-    // EPOLLRDHUP：对端关闭写端，转成 EPOLLIN，让 read() 读到 0 再走 close
-    // 这样不会丢掉对端在 close 前发的最后一批数据
-    if (events & (EPOLLRDHUP | EPOLLHUP))
+    // Read through the remaining input on an orderly write-side shutdown.
+    if (events & EPOLLRDHUP)
     {
         events |= EPOLLIN;
     }
@@ -28,11 +27,6 @@ void Channel::handleEvent(uint32_t events)
         if (readcallback_)
         {
             readcallback_();
-        }
-        else if ((events & EPOLLHUP) && closecallback_)
-        {
-            closecallback_();
-            return;
         }
     }
 

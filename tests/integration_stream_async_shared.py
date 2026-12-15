@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from integration_stream_async import DONE, Upstream, metric
-from support import KEY, Processes, call, chat, config, eventually, port
+from support import KEY, Processes, abort_http, call, chat, config, eventually, port
 
 OTHER = 'fixture-second-tenant-' + 'c' * 32
 
@@ -24,9 +24,7 @@ def hold(target, key):
 
 
 def close(pair):
-    client, response = pair
-    response.close()
-    client.close()
+    abort_http(*pair)
 
 
 def error(response):

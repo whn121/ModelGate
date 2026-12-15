@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -47,6 +48,18 @@ def call(p, path='/v1/chat/completions', method='POST', body=None, key=KEY, head
     result = r.status, dict(r.getheaders()), data
     c.close()
     return result
+
+
+def reset_on_close(sock):
+    """Send a TCP reset when the last client-side socket reference closes."""
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+
+
+def abort_http(client, response=None):
+    reset_on_close(client.sock)
+    if response is not None:
+        response.close()
+    client.close()
 
 
 def chat(**extra):

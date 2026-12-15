@@ -8,7 +8,7 @@ import socket
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
-from support import ADMIN, KEY, Processes, call, chat, config, eventually
+from support import ADMIN, KEY, Processes, abort_http, call, chat, config, eventually
 
 
 BURST = b''.join(b'data: {"seq":%d,"payload":"' % i + b'x' * 900 + b'"}\n\n' for i in range(4200))
@@ -97,8 +97,7 @@ def cross_check(proc, upstream, async_mode):
         else:
             assert status == 503 and json.loads(data)['error']['code'] == 'QUEUE_TIMEOUT', (status, data)
     finally:
-        response.close()
-        first.close()
+        abort_http(first, response)
     eventually(lambda: metric(port, 'stream_admission_inflight') == 0)
     if not async_mode:
         proc.stop(gateway)
@@ -113,8 +112,7 @@ def cross_check(proc, upstream, async_mode):
         assert call(port, body=chat(stream=True, test_case='quick'))[2] == DONE
     finally:
         for client, response in clients:
-            response.close()
-            client.close()
+            abort_http(client, response)
     eventually(lambda: metric(port, 'stream_async_active') == 0)
     eventually(lambda: metric(port, 'stream_admission_inflight') == 0)
 

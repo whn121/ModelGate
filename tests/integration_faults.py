@@ -120,9 +120,10 @@ def main():
             raw.sendall(b'POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ' + KEY.encode() + b'\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
             raw.recv(512)
             start = time.monotonic()
+            reset_on_close(raw)
             raw.close()
             eventually(lambda: status()['active_requests'] == 0, 1.8)
-            print('silent-upstream client FIN cancellation latency_sec=%.3f PASS' % (time.monotonic() - start))
+            print('silent-upstream client RST cancellation latency_sec=%.3f PASS' % (time.monotonic() - start))
             # No DONE is an interrupted stream, including a clean HTTP EOF.
             s, _, b = call(p, body=chat(stream=True, test_case='no_done'))
             assert s == 200 and b'event: error' in b and b'[DONE]' not in b
