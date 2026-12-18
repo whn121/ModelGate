@@ -14,7 +14,7 @@ bash scripts/test.sh --quick  # 只跑下面两条面试回归
 脚本使用 `build/local-main-release`，按需配置并增量构建。终端逐项显示测试输出、`Passed` / `Failed` 和耗时；完整 CTest 日志保存在构建目录的 `test-results.log`（快速模式：`test-results-quick.log`）。全量回归会启动临时 Redis 和 MySQL，不跑真实模型；依赖见[测试指南](docs/TESTING.md)。
 
 - `integration_batch_tpm` 验证两个网关副本共享 TPM 时，离线配额能够保护在线请求。测试用 `redis-server` 和 `redis-cli` 在回环地址启动并检查临时 Redis，退出时清理。见 [临时 Redis](tests/integration_batch_tpm.py#L15) 和 [限额断言](tests/integration_batch_tpm.py#L46)。
-- `integration_keep_alive` 验证 HTTP/1.1 连接复用、流水线请求，以及 SSE 成功或失败后继续处理同一连接上的请求。见 [连接用例](tests/integration_keep_alive.py#L65) 和 [SSE 用例](tests/integration_keep_alive.py#L108)。
+- `integration_keep_alive` 验证 HTTP/1.1 连接复用、流水线请求，以及 SSE 成功或失败后继续处理同一连接上的请求。见 [连接用例](tests/integration_keep_alive.py#L70) 和 [SSE 用例](tests/integration_keep_alive.py#L120)。
 
 如果只需重跑 HTTP/1.1 keep-alive，构建后可直接调用 CTest。
 
