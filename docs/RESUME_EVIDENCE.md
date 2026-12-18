@@ -31,6 +31,17 @@ half-closed and incomplete-tail cases exactly one chat request is forwarded;
 the explicit-close case forwards zero. This is a local TCP/Mock-upstream test,
 not a production network test.
 
+## AI: real-model failover
+
+- Source and recorded acceptance: `docs/REAL_MODEL_ACCEPTANCE.md`
+- Test entry: `tests/real_model.py`
+- Recorded local result: one real llama.cpp process is stopped and the next
+  request switches to the healthy process; after both processes are stopped
+  the gateway returns `503 NO_HEALTHY_UPSTREAM`; restarting the second process
+  restores `200`.
+- Boundary: local CPU-only llama.cpp (Qwen2.5-0.5B) on loopback, not production
+  capacity and not part of the default 32 CTest regression.
+
 ## AI: cross-replica TPM admission
 
 Command:
@@ -54,6 +65,16 @@ Test source: `tests/integration_batch_tpm.py`. The test starts two gateway
 processes sharing a private local Redis; the upstream is a Mock. It does not
 prove token consumption or production capacity. The request carries a declared
 `modelgate_token_budget`; the gateway reserves that budget before dispatch.
+
+## AI: least-load routing
+
+- Code commits: `b4dbbaa` (sampled queue/slot/context-pressure routing) and
+  `224f205` (stale-load generation and bounded recovery probes).
+- Tests and benchmark entry: `tests/integration_llama_routing.py`,
+  `scripts/bench_llama_routing.py`, `docs/LLAMA_ROUTING_BENCHMARK.md`.
+- Recorded local 48-token-background workload: two single-slot CPU models,
+  54 requests per policy; p95/p99 fell about 10.7%/11.9%, while p50 rose 9.0%.
+  This is a local policy trade-off, not a production throughput guarantee.
 
 ## Local regression boundary
 
