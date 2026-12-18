@@ -1,4 +1,4 @@
-# 真实模型面试演示
+# 真实模型演示
 
 主演示会启动独立 llama.cpp 服务和独立 ModelGate，再通过管理 API 完成注册、模型绑定、Agent/Key 创建及调用。ModelGate 进程本身不会启动推理服务、下载权重或管理 GPU。脚本只是本地演示编排器，没有 Web 控制台。
 
@@ -7,7 +7,7 @@
 按 README 构建。准备已有的 llama.cpp `llama-server` 和真实 GGUF（推荐 CPU 可运行的 Qwen2.5-0.5B Q4_K_M）；不把权重放进发布包。全栈演示还需 redis-server、redis-cli、mysqld、mysql，脚本使用独立临时目录/随机端口/私有 Unix socket，不连接系统 MySQL。
 
 ```bash
-export MODELGATE_BIN="$PWD/build/modelgate"
+export MODELGATE_BIN="$PWD/build/local-main-release/modelgate"
 export MODELGATE_LLAMA_SERVER="/your/llama.cpp/build/bin/llama-server"
 export MODELGATE_GGUF="/your/models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
 python3 -B scripts/demo_real_model.py --with-databases --output /tmp/modelgate-demo.json
@@ -57,11 +57,25 @@ ctest --test-dir build --output-on-failure -R '^real_model$'
 - 首次模型加载慢：给 `/v1/models` 最多 90 秒；恢复也等真实 readiness。模型不支持 OpenAI-compatible chat 时换兼容上游，不能假造 usage。
 - 需要人工检查：先按 [API.md](API.md) 启动持久实例，使用自己的 `MODELGATE_ADMIN_KEY`。脚本资源是一次性演示，成功结束后不会留下可继续 curl 的服务。
 
-## Mock 故障注入入口
+## Mock 并发演示
+
+按 README 构建后，在项目根目录运行：
 
 ```bash
-python3 scripts/demo_modelgate.py
-ctest --test-dir build -R 'integration_(faults|failover|round2|final)' -V
+python3 -B scripts/demo_modelgate.py
 ```
 
-Mock 脚本明确标记 test doubles。异常 HTTP、慢读大流、Redis/MySQL 故障、WAL crash 注入适合用这些可控 fixture 演示；其输出不能作为模型推理结果。完整 CTest 会等待真实 Redis TIME 的自然分钟边界，最长接近一分钟属预期行为。
+**一分钟讲解**：“离线评测和用户聊天用的是同一个模型入口。我们给网关开两个并发槽位，离线评测最多占一个。先让第一条评测在上游等着，这时再提交一条评测，网关返回 `429 BATCH_SHARED_LIMIT`。紧接着发一条在线聊天，它用剩下的槽位，拿到 `200`。聊天收到响应后，我们才放行首条评测，并看到槽位归还。”
+
+**读这一条用例**：从 [show_isolation](../scripts/demo_modelgate.py#L40) 开始。Mock 用事件暂停首条离线请求，脚本读取网关 `/metrics` 的 `modelgate_active_leases` 和 `modelgate_batch_admission_inflight`，确认它已经到上游并占用了并发。脚本从实际 HTTP 响应读取状态码、拒绝原因和在线响应体，确认在线完成时离线仍在运行。放行离线请求后再检查两项指标归零。任一关键检查失败都会以非零状态退出。
+
+演示验证单实例本地并发准入。真实模型的接入和生成见上文，多副本共用 Redis 配额见 `integration_tenant_platform`，Token 额度保护见 `integration_batch_tpm`。完整回归入口见 [测试指南](TESTING.md)。
+
+### 路由、SSE 与故障回归
+
+```bash
+python3 -B scripts/demo_modelgate.py --smoke
+ctest --test-dir build/local-main-release -R 'integration_(faults|failover|round2|final)' -V
+```
+
+`--smoke` 查看健康检查、两种模型的普通路由、一条完整 SSE 和 `/metrics` 样本。下方 CTest 用可控 fixture 验证异常 HTTP、慢读大流、Redis/MySQL 故障和 WAL 崩溃恢复。`integration_final` 可能等待接近一分钟以跨过 Redis TIME 的自然分钟边界。
