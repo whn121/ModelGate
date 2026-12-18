@@ -12,7 +12,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(os.environ.get('MODELGATE_BIN', ROOT / 'build/modelgate'))
+LOCAL_BIN = ROOT / 'build/local-main-release/modelgate'
+BIN = Path(os.environ.get('MODELGATE_BIN', LOCAL_BIN if LOCAL_BIN.is_file() else ROOT / 'build/modelgate'))
 ADMIN = 'test-only-admin-' + 'a' * 32
 KEY = 'test-only-agent-' + 'b' * 32
 

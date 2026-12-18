@@ -9,10 +9,12 @@
 
 #include <algorithm>
 #include <any>
+#include <charconv>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 int main(int argc, char* argv[])
 {
@@ -36,11 +38,35 @@ int main(int argc, char* argv[])
 
         for (int i = 1; i < argc; ++i)
         {
-            const std::string arg = argv[i];
-            if (arg.rfind("--port=", 0) == 0) cfg.listen_port = std::stoi(arg.substr(7));
-            else if (arg.rfind("--bind-host=", 0) == 0) cfg.listen_host = arg.substr(12);
-            else if (arg.rfind("--io=", 0) == 0) cfg.io_threads = std::stoi(arg.substr(5));
-            else if (arg.rfind("--work=", 0) == 0) cfg.work_threads = std::stoi(arg.substr(7));
+            const std::string_view arg = argv[i];
+            const auto equals = arg.find('=');
+            if (equals == std::string_view::npos)
+                continue;
+            const auto option = arg.substr(0, equals);
+            const auto value = arg.substr(equals + 1);
+            if (option == "--bind-host")
+            {
+                cfg.listen_host = value;
+                continue;
+            }
+
+            int* field = nullptr;
+            if (option == "--port") field = &cfg.listen_port;
+            else if (option == "--io") field = &cfg.io_threads;
+            else if (option == "--work") field = &cfg.work_threads;
+            if (!field)
+                continue;
+
+            int parsed = 0;
+            const auto end = value.data() + value.size();
+            const auto [next, ec] = std::from_chars(value.data(), end, parsed);
+            if (ec != std::errc{} || next != end)
+            {
+                std::cerr << "[ModelGate] config error after CLI overrides: INVALID_CLI_INTEGER ("
+                          << option << ")\n";
+                return 1;
+            }
+            *field = parsed;
         }
 
         if (!modelgate::ValidateConfig(cfg, error))
