@@ -32,10 +32,12 @@ def main():
                 'files': {}, 'binary': None,
                 'excluded': ['docs/validation/', 'docs/round2/validation/'],
                 'evidence_note': 'Historical raw validation output remains in Git; release contains the reviewed reports.'}
+    manifest['included_from_excluded'] = ['docs/validation/README.md']
     with zipfile.ZipFile(io.BytesIO(source)) as src, zipfile.ZipFile(args.output, 'w', zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
             relative = info.filename.removeprefix('ModelGate/')
-            if any(relative.startswith(path) for path in manifest['excluded']):
+            if (relative not in manifest['included_from_excluded']
+                    and any(relative.startswith(path) for path in manifest['excluded'])):
                 continue
             data = src.read(info.filename)
             dst.writestr(info, data)

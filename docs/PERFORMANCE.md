@@ -257,7 +257,7 @@ python3 -B scripts/benchmark_matrix.py --current /tmp/mg-release/modelgate \
 CPU 为网关进程 utime+stime 差值；RSS 为网关进程之和的采样峰，不含模型/Redis/MySQL。队列每 50ms 抽样，0 不能证明没有瞬时积压；不是高负载容量测量。
 
 ## 明确 Mock
-实际总耗时 19.755s，32 格/512 个测量请求，错误 0；原始 JSON 与逐格 stdout 在 docs/validation/final/modelgate-matrix-mock.*。
+实际总耗时 19.755s，32 格/512 个测量请求，错误 0；原始 [JSON](https://github.com/whn121/ModelGate/blob/39683c72d43bf373c253f19393c17047995b571c/docs/validation/final/modelgate-matrix-mock.json) 与[逐格 stdout](https://github.com/whn121/ModelGate/blob/39683c72d43bf373c253f19393c17047995b571c/docs/validation/final/modelgate-matrix-mock.log)。
 | Redis/MySQL | 实例/类型 | 基线 P50/P95/P99 ms | 当前 P50/P95/P99 ms | QPS 基线→当前 | 当前 RSS KiB / CPU s / 队列峰 |
 |---|---|---|---|---|---|
 | 关/关 | 1 / JSON | 1.51/2.47/2.47 | 1.54/3.52/3.52 | 1868.6→1723.9 | 15400 / 0.00 / 0 |
@@ -278,7 +278,7 @@ CPU 为网关进程 utime+stime 差值；RSS 为网关进程之和的采样峰�
 | 开/开 | 2 / SSE | 22.30/22.90/22.90 | 22.42/22.89/22.89 | 177.2→175.8 | 33920 / 0.03 / 0 |
 
 ## 真实 llama.cpp
-实际总耗时 33.894s，32 格/512 个测量请求，错误 0；原始 JSON 与逐格 stdout 在 docs/validation/final/modelgate-matrix-real.*。
+实际总耗时 33.894s，32 格/512 个测量请求，错误 0；原始 [JSON](https://github.com/whn121/ModelGate/blob/39683c72d43bf373c253f19393c17047995b571c/docs/validation/final/modelgate-matrix-real.json) 与[逐格 stdout](https://github.com/whn121/ModelGate/blob/39683c72d43bf373c253f19393c17047995b571c/docs/validation/final/modelgate-matrix-real.log)。
 | Redis/MySQL | 实例/类型 | 基线 P50/P95/P99 ms | 当前 P50/P95/P99 ms | QPS 基线→当前 | 当前 RSS KiB / CPU s / 队列峰 |
 |---|---|---|---|---|---|
 | 关/关 | 1 / JSON | 116.32/136.45/136.45 | 110.81/116.15/116.15 | 32.0→35.5 | 15448 / 0.02 / 0 |

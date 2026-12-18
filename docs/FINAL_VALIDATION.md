@@ -8,7 +8,7 @@
 
 核对完整源码清单，重新从HEAD和归档补丁分别还原原始版、上一轮版；逐文件SHA全部匹配。新建Release的网关及全部13个测试辅助程序，与断电前受测二进制逐字节一致，网关SHA256为 `b00ed09d26f094309c2c1e6d9d31628aadc2aa9237032d98996717d908a98a44`。应用源码、构建配置、测试断言均未改变；C++17、Reactor/三池、curl easy、Redis Lua、异步MySQL与可选WAL架构保持。
 
-发现最后的 `inventory.json` 是空对象。本次补全证据清单，增加只读核验工具和重启后回归记录，更新文档入口。756000条原始样本重算出的JSON/CSV与原摘要逐字节一致；压缩证据、所有命令日志引用和上一轮142个证据文件完整。恢复指纹及87个应用/测试/脚本文件SHA见 recovery.json（本机历史附件）。逐文件修改说明见 [FINAL_CHANGES](FINAL_CHANGES.md) 顶部。
+发现最后的 `inventory.json` 是空对象。本次补全证据清单，增加只读核验工具和重启后回归记录，更新文档入口。756000条原始样本重算出的JSON/CSV与原摘要逐字节一致；压缩证据、所有命令日志引用和上一轮142个证据文件完整。恢复指纹及87个应用/测试/脚本文件SHA见 recovery.json（本机历史附件）。逐文件修改说明见 [FINAL_CHANGES](https://github.com/whn121/ModelGate/blob/39683c72d43bf373c253f19393c17047995b571c/docs/FINAL_CHANGES.md) 顶部。
 
 本次新记录工具曾用append模式重写命令JSON，造成两个完整对象相连；保留原始压缩文件后，验证旧命令在后对象中全部相同，再无损恢复完整元数据。工具已改为非append读写加文件锁；连续记录exit0/exit7及拒绝覆盖检查通过。此记录错误未改变测试执行或结果，详见 metadata-recovery.json（本机历史附件）。
 
@@ -188,7 +188,7 @@ HEAD `28222900c2d9304cf7ae756711e1009259efe272`，分支main；受跟踪修改41
 
 不继续做没有profiler/负载证据的JSON、锁或Reactor改造；未实施curl_multi。未跑长期稳态、多机分区、GPU、供应商全集、Sentinel/Cluster、磁盘物理损坏和生产账务验证。项目可作为普通C++/模型平台/LLM Gateway岗位的工程展示，须能解释上述边界和真实失败。建议结束功能扩展，转向并发所有权、租约、SSE提交边界、持久化事务和测量方法的面试训练。
 
-Git与逐文件修改记录见本节最后状态及 [FINAL_CHANGES](FINAL_CHANGES.md)，原有历史报告从下方开始。
+Git与逐文件修改记录见本节最后状态及 [FINAL_CHANGES](https://github.com/whn121/ModelGate/blob/39683c72d43bf373c253f19393c17047995b571c/docs/FINAL_CHANGES.md)，原有历史报告从下方开始。
 
 ## 最终Git与工作区
 
@@ -202,7 +202,7 @@ HEAD `28222900c2d9304cf7ae756711e1009259efe272`，分支 `main`。受跟踪修�
 
 > 本报告保留功能收口阶段（截至 `4508943`）的结论、源码位置和原始结果；后续工程清理与重新验收见 [CLEANUP.md](CLEANUP.md)。
 
-日期 2026-12-11，基线 `6446d20`。最终源码哈希见 `docs/validation/final/final-source-sha256.json`；发布 commit 和二进制哈希见正式包 DELIVERY_MANIFEST。报告不把旧 15/15 当作本轮结论，也不覆盖首次失败。
+日期 2026-12-11，基线 `6446d20`。最终源码哈希见[封存的校验值](https://github.com/whn121/ModelGate/blob/39683c72d43bf373c253f19393c17047995b571c/docs/validation/final/final-source-sha256.json)；发布 commit 和二进制哈希见正式包 DELIVERY_MANIFEST。报告不把旧 15/15 当作本轮结论，也不覆盖首次失败。
 
 ## 结论
 
@@ -221,7 +221,7 @@ WSL2 Linux x86_64 6.6.114.1，Ubuntu 24.04 用户态，GCC 13.3.0、Python 3.12.
 
 ## 完整执行命令、耗时、结果
 
-以下每项 JSON 元数据含 UTC、实际 argv、exit code、耗时和原始 stdout/stderr 日志。没有记录的耗时不补造。
+以下每项 JSON 元数据含 UTC、实际 argv、exit code、耗时和原始 stdout/stderr 日志。没有记录的耗时不补造。表中原文件名均可在[归档前的原始记录目录](https://github.com/whn121/ModelGate/tree/39683c72d43bf373c253f19393c17047995b571c/docs/validation/final)查阅。
 
 | 项目 | 实际命令 | 耗时秒 | 结果/证据 |
 |---|---|---:|---|
@@ -236,7 +236,7 @@ WSL2 Linux x86_64 6.6.114.1，Ubuntu 24.04 用户态，GCC 13.3.0、Python 3.12.
 | tsan2-ctest | `ctest --test-dir /tmp/modelgate-delivery-tsan2 -V -j2` | 54.677 | FAIL，2/17，默认映射错误；`tsan2-ctest.log` |
 | tsan-compatible-clock-ctest | `setarch x86_64 -R ctest --test-dir /tmp/modelgate-delivery-tsan2 -V -j2` | 90.099 | PASS，17/17；`tsan-compatible-clock-ctest.log` |
 
-直接复现路径：`ctest --test-dir /tmp/modelgate-delivery-release3 -V -j2`；ASan 同理替换目录；TSan 运行 `setarch x86_64 -R ctest --test-dir /tmp/modelgate-delivery-tsan2 -V -j2`。构建选项见上表，不混用 sanitizer。最后 TTL 修正后 sanitizer 在相同配置目录增量重建（ASan/UBSan 与 TSan 的增量构建输出逐字节相同，见[保留的完整 build 日志](https://github.com/whn121/ModelGate/blob/main/docs/validation/final/modelgate-asan-final-clock-build.log)及[旧路径索引](https://github.com/whn121/ModelGate/blob/main/docs/validation/README.md#日志去重索引)；未单独计墙钟耗时），再全量执行。Release3 则为全新干净构建。
+直接复现路径：`ctest --test-dir /tmp/modelgate-delivery-release3 -V -j2`；ASan 同理替换目录；TSan 运行 `setarch x86_64 -R ctest --test-dir /tmp/modelgate-delivery-tsan2 -V -j2`。构建选项见上表，不混用 sanitizer。最后 TTL 修正后 sanitizer 在相同配置目录增量重建（ASan/UBSan 与 TSan 的增量构建输出逐字节相同，见[保留的完整 build 日志](https://github.com/whn121/ModelGate/blob/39683c72d43bf373c253f19393c17047995b571c/docs/validation/final/modelgate-asan-final-clock-build.log)及[旧路径索引](validation/README.md#日志去重索引)；未单独计墙钟耗时），再全量执行。Release3 则为全新干净构建。
 
 ## 验收要求映射
 
