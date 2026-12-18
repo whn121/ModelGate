@@ -39,17 +39,22 @@ def pipeline(sock, statuses):
             line = wire.readline()
             assert line.startswith(f'HTTP/1.1 {status} '.encode()), line
             headers = http.client.parse_headers(wire)
-            replies.append((headers, wire.read(int(headers['Content-Length']))))
+            replies.append((headers, wire.read(int(headers['Content-Length'])), int(line.split()[1])))
         assert wire.read() == b''
     return replies
 
 
 class SlowCompletion(BaseHTTPRequestHandler):
+    posts = []
+    lock = threading.Lock()
+
     def do_GET(self):
         self.reply({'data': [{'id': 'm'}]})
 
     def do_POST(self):
-        self.rfile.read(int(self.headers['Content-Length']))
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        with self.lock:
+            self.posts.append(body)
         time.sleep(.45)
         self.reply({'choices': [{'message': {'content': 'slow first response'}}]})
 
@@ -74,13 +79,15 @@ def verify_receive_and_eof(processes):
             _, gateway = processes.gate(cfg, 'receive-eof')
             closing = HEALTH.replace(b'\r\n\r\n', b'\r\nConnection: close\r\n\r\n')
             cases = [
-                ('slow complete pipeline', request(chat()) + closing, False, [200, 200]),
-                ('write half-close', HEALTH + request(chat()) + HEALTH, True, [200, 200, 200]),
-                ('expired incomplete pipeline', request(chat()) + HEALTH[:12], False, [200]),
-                ('EOF with incomplete tail', request(chat()) + HEALTH[:12], True, [200]),
-                ('explicit close discards pipeline', closing + HEALTH, False, [200]),
+                ('slow complete pipeline', request(chat()) + closing, False, [200, 200], 1),
+                ('write half-close', HEALTH + request(chat()) + HEALTH, True, [200, 200, 200], 1),
+                ('expired incomplete pipeline', request(chat()) + HEALTH[:12], False, [200], 1),
+                ('EOF with incomplete tail', request(chat()) + HEALTH[:12], True, [200], 1),
+                ('explicit close discards pipeline', closing + HEALTH, False, [200], 0),
             ]
-            for name, payload, half_close, expected in cases:
+            for name, payload, half_close, expected, expected_posts in cases:
+                with SlowCompletion.lock:
+                    SlowCompletion.posts.clear()
                 replies = []
                 with socket.create_connection(('127.0.0.1', gateway), timeout=3) as sock:
                     sock.sendall(payload)
@@ -94,9 +101,14 @@ def verify_receive_and_eof(processes):
                             assert len(body) == length, (name, line, length, len(body))
                             replies.append((int(line.split()[1]), json.loads(body)))
                 actual = [status for status, _ in replies]
-                print(f'{name}: {actual}, expected={expected}, complete bodies and EOF', flush=True)
+                with SlowCompletion.lock:
+                    forwarded_chat_posts = len(SlowCompletion.posts)
+                print(f'{name}: {actual}, expected={expected}, forwarded_chat_posts={forwarded_chat_posts}, '
+                      'complete bodies and EOF', flush=True)
                 if actual != expected:
                     failures.append((name, actual, expected))
+                if forwarded_chat_posts != expected_posts:
+                    failures.append((name, 'upstream_chat_posts', forwarded_chat_posts, expected_posts))
                 if request(chat()) in payload and actual == expected:
                     chat_index = 1 if payload.startswith(HEALTH) else 0
                     assert replies[chat_index][1]['choices'][0]['message']['content'] == 'slow first response'
@@ -128,7 +140,9 @@ def verify(processes, upstream, async_mode, fail=False):
         replies = pipeline(sock, [401, 200, 200])
         assert replies[2][0]['Connection'] == 'close'
         assert replies[0][0]['X-Request-Id'] != replies[1][0]['X-Request-Id']
-        print(f'SSE async={async_mode} upstream_failure={fail}: subsequent responses complete', flush=True)
+        marker = 'event: error' if fail else 'data: [DONE]'
+        print(f'Evidence: SSE async={async_mode} status={response.status}, marker={marker!r}; '
+              f'same socket then returned {[reply[2] for reply in replies]}, followed by close', flush=True)
 
     with socket.create_connection(('127.0.0.1', gateway), timeout=3) as sock:
         sock.sendall(HEALTH + b'GET /healthz HTTP/1.1\r\n\r\n' + HEALTH)
