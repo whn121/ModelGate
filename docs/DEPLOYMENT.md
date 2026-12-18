@@ -31,7 +31,7 @@ Redis 和 MySQL 默认关闭，适合先验证单进程路径；这不代表分�
 本地匿名 Mock 演示：
 
 ```bash
-python3 scripts/demo_modelgate.py
+python3 -B scripts/demo_modelgate.py --smoke
 ```
 
 不要把 `config/modelgate.demo.json` 暴露到公网。
@@ -123,12 +123,46 @@ TPM 桶容量=tpm、refill=tpm/60秒；单位固定为每 token=60000 credit，�
 
 Redis Cluster hash tag 仅保证脚本 key 同 slot；当前不支持 MOVED/ASK、Sentinel 自动发现或 Redis/MySQL TLS。Redis 数据丢失/主从切换可能重置桶或丢租约，不提供强一致计费与远端 fencing。
 
-## 性能冻结版本的审计运维
+## 审计运维
 
 默认 audit.queue/batch/shutdown_ms、WAL配置及MySQL持久性设置未放宽。普通Writer最多合并5ms并复用至多8个连接所属prepared INSERT；WAL路径仍先fdatasync后写DB、DB提交后checkpoint。多网关必须分别使用独立WAL目录，数据库可共享。
 
 同时监控 `modelgate_audit_generated_total/enqueued_total/queue_full_total`、`audit_write_success_total`、`audit_retry_dropped_total`、`audit_shutdown_dropped_total`、`audit_wal_append_dropped_total` 和WAL pending/sequence。HTTP QPS正常而审计queue持续上涨仍是过载。停止时若发生丢弃，日志输出 `audit_shutdown` 汇总，需与实际数据库request_id集合核对。不要把这些可解释计数当无损计费保证，也不要仅扩大队列来掩盖消费不足。
 
-本机临时MySQL测试使用32MiB buffer pool；历史跨场景累计表数据、binlog/redo fsync和主机磁盘调度会影响吞吐。实际部署应按数据工作集和磁盘能力配容量，不能直接照抄Mock QPS或关闭数据库刷盘来达标。最后一轮测量和冻结结论以 PERFORMANCE/FINAL_VALIDATION 顶部的本轮报告为准。
+本机临时MySQL测试使用32MiB buffer pool；表数据量、binlog/redo fsync和主机磁盘调度会影响吞吐。实际部署应按数据工作集和磁盘能力配容量，不能直接照抄Mock QPS或关闭数据库刷盘来达标。测量方法见 [BENCHMARK](BENCHMARK.md)。
 
-控制台在本机网关 `/console`，支持反向代理后的同源访问；部署层通过 HTTPS 和可信管理网限制访问。启用 `traffic.batch_tpm_limit` 前统一配置所有共享 Redis 前缀的实例；这个字段作为启动策略管理，不由控制台热更新。独立容器部署验证及 Docker Compose 限制见[本轮复验](RELEASE_VALIDATION.md)。
+控制台在本机网关 `/console`，支持反向代理后的同源访问；部署层通过 HTTPS 和可信管理网限制访问。启用 `traffic.batch_tpm_limit` 前统一配置所有共享 Redis 前缀的实例；这个字段作为启动策略管理，不由控制台热更新。[容器验收记录](RELEASE_VALIDATION.md)不涵盖完整 Docker Compose 或跨机部署。
+
+## 在线 / 离线分级与用量账本
+
+以下是在现有配置上**增加**的字段，不是完整配置。共享同一 Redis 前缀的所有副本必须使用一致的 `traffic.batch_concurrency`、`traffic.batch_tpm_limit` 和全局上限，所有副本都更新后再启用离线租户。
+
+```json
+{
+  "listen": {
+    "max_concurrency": 4,
+    "tpm_limit": 60000,
+    "stream_async": true,
+    "stream_admission_limit": 3,
+    "batch_admission_limit": 2,
+    "batch_threads": 1
+  },
+  "traffic": {"batch_concurrency": 2, "batch_tpm_limit": 30000},
+  "audit": {"usage_ledger": true}
+}
+```
+
+在对应的 `agents[]` 项里设置 `"traffic_class": "batch"`。离线共享上限必须小于总共享并发，实例离线上限必须小于实例 SSE 准入上限。超过实例离线上限返回 `503 BATCH_ADMISSION_LIMIT`，超过 Redis 离线共享上限返回 `429 BATCH_SHARED_LIMIT`。
+
+启用 `audit.usage_ledger` 前，需要先在专用数据库上应用 [迁移 003](../migrations/003_usage_attempts.sql)。该选项要求开启 `mysql.enabled`，不能和 `traffic.retry_http_errors` 同时开启。
+
+### 用量对账
+
+`GET /admin/usage/reconciliation?upstream=up-a&from=<UTC毫秒>&to=<UTC毫秒>` 返回按尝试开始时间统计的 `[from,to)` 窗口汇总，窗口最长七天。把结果保存为 `summary.json`，再和供应商在同一窗口的 Token 总数对比：
+
+```bash
+python3 scripts/reconcile_usage.py summary.json --upstream up-a \
+  --from-ms "$FROM_MS" --to-ms "$TO_MS" --provider-tokens "$PROVIDER_TOKENS"
+```
+
+退出码 `0` 表示一致，`1` 表示不一致，`2` 表示有未决或未知尝试、无数据或输入无效。只有在独占上游账户、时间归属一致的前提下，这个差额才有参考意义。
