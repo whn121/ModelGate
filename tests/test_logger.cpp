@@ -1,6 +1,7 @@
 #include "Common/Config.h"
 #include "Logger/AsyncLogger.h"
 #include <cassert>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -37,5 +38,7 @@ int main()
         ++lines;
     }
     assert(lines == 2);
+    std::printf("Evidence: disabled log skipped formatting; enabled messages evaluated=%d, lines written=%d\n",
+                evaluated, lines);
     std::filesystem::remove(config.log_path);
 }

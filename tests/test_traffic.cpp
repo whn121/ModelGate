@@ -1,6 +1,7 @@
 #include "TrafficController.h"
 #include "UpstreamRegistry.h"
 #include <cassert>
+#include <cstdio>
 #include <cstdlib>
 #include <thread>
 using namespace modelgate;
@@ -68,5 +69,7 @@ int main()
     assert(!registry.Pick("m"));
     registry.Report("one", false, probe->circuit_epoch);
     assert(registry.Pick("m"));
+    std::printf("Evidence: lease renewed and released (%s); healthy flag cannot bypass open circuit; "
+                "one half-open probe admitted, success restores routing\n", cfg.redis.enabled ? "Redis" : "local");
     return 0;
 }

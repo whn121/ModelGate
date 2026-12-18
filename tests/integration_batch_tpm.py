@@ -48,12 +48,12 @@ def main():
     parser.add_argument('--baseline-only', action='store_true')
     args = parser.parse_args()
     baseline = trial(0)
-    print(json.dumps(baseline), flush=True)
+    print('Evidence (batch TPM cap disabled):', json.dumps(baseline), flush=True)
     assert baseline == dict(batch_tpm=0, batch_status=200, batch_error=None, global_slots_used=1,
                             online_status=429, online_error='TPM_LIMIT')
     if not args.baseline_only:
         protected = trial(30)
-        print(json.dumps(protected), flush=True)
+        print('Evidence (batch TPM cap enabled):', json.dumps(protected), flush=True)
         assert protected == dict(batch_tpm=30, batch_status=429, batch_error='BATCH_TPM_LIMIT',
                                  global_slots_used=0, online_status=200, online_error=None)
 

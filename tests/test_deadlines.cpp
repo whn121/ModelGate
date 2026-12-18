@@ -1,5 +1,6 @@
 #include "ThreadPool/WorkThreadPool.h"
 #include <cassert>
+#include <cstdio>
 #include <future>
 #include <stdexcept>
 #include <thread>
@@ -113,4 +114,6 @@ int main()
     stopped.run_ = [] {};
     assert(queue.tryPush(std::move(stopped)) == TaskQueue::PushResult::Stopped);
     assert(stopped.run_);
+    std::printf("Evidence: queue rejected=1, expired=%lld; independent pool started=1; histogram samples=2\n",
+                WorkThreadPool::expired.load());
 }

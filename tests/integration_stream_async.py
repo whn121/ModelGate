@@ -99,6 +99,9 @@ def cross_check(proc, upstream, async_mode):
     finally:
         abort_http(first, response)
     eventually(lambda: metric(port, 'stream_admission_inflight') == 0)
+    outcome = 'data: [DONE]' if async_mode else json.loads(data)['error']['code']
+    print(f'Evidence: async={async_mode}, parallel short stream status={status}, outcome={outcome}; '
+          'permits return to 0 after disconnect', flush=True)
     if not async_mode:
         proc.stop(gateway)
         return
@@ -124,7 +127,10 @@ def cross_check(proc, upstream, async_mode):
         assert r.status == 200
         eventually(lambda: metric(port, 'stream_async_pauses_total') > before, timeout=.75)
         assert call(port, body=chat(stream=True, test_case='quick'))[2] == DONE
-        assert r.read() == BURST + DONE, 'paused curl bytes were omitted or duplicated'
+        received = r.read()
+        assert received == BURST + DONE, 'paused curl bytes were omitted or duplicated'
+        print(f'Evidence: socket backpressure paused transfer; {len(received)} bytes including one [DONE] '
+              'matched after resume', flush=True)
     finally:
         r.close()
         c.close()

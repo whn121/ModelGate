@@ -76,6 +76,9 @@ def main():
                     # In-progress streams cannot outlive the last confirmed Redis lease.
                     eventually(lambda: metric(b, 'stream_async_active') == 0, timeout=4)
                     eventually(lambda: metric(b, 'stream_admission_inflight') == 0, timeout=4)
+                    print(f'Evidence: both replicas see shared concurrency limit (429 CONCURRENCY_LIMIT); '
+                          f'after Redis stop new request={status}, existing streams and permits drain to 0',
+                          flush=True)
                 finally:
                     for pair in clients:
                         close(pair)

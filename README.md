@@ -23,7 +23,7 @@ python3 -B scripts/demo_modelgate.py
 ### 本地回归
 
 ```bash
-ctest --test-dir build/local-main-release -R '^integration_(keep_alive|batch_tpm)$' -V
+bash scripts/test.sh --quick
 ```
 
 | 验证项 | 断言与证据 |
@@ -32,7 +32,7 @@ ctest --test-dir build/local-main-release -R '^integration_(keep_alive|batch_tpm
 | 双副本共享 TPM | 两个网关共用[临时 Redis](tests/integration_batch_tpm.py#L15)。[限额断言](tests/integration_batch_tpm.py#L46)比较开关前后：未限额时在线被拒（`TPM_LIMIT`）；启用离线 TPM 上限后，离线请求被拒（`BATCH_TPM_LIMIT`），在线返回 `200`。这和 Mock 演示中的并发槽位是两种不同的限制。 |
 | 真实模型故障切换 | [本机 llama.cpp 验收](docs/REAL_MODEL_ACCEPTANCE.md)单独记录单上游退出后切换、全部不可用返回 `503`、重启后恢复 `200`，不计入默认 CTest。 |
 
-上方回归证据记录了此前 WSL/GCC Release 本地全量回归 **32/32**（不含真实模型）。全量回归使用临时 Redis 和 MySQL，推理走 Mock；[测试指南](docs/TESTING.md)列出数据库、Sanitizer 和真实模型测试依赖。
+快速回归使用临时 Redis，不需要 MySQL。上方回归证据记录了此前 WSL/GCC Release 本地全量回归 **32/32**（不含真实模型）。全量回归使用临时 Redis 和 MySQL，推理走 Mock；[测试指南](docs/TESTING.md)列出数据库、Sanitizer 和真实模型测试依赖。
 
 <a name="构建"></a>
 <a name="构建和试跑"></a>
@@ -48,7 +48,7 @@ cmake -S . -B build/local-main-release -DCMAKE_BUILD_TYPE=Release
 cmake --build build/local-main-release --target modelgate --parallel 4
 ```
 
-全量回归需额外安装 MySQL 服务端和客户端（`mysqld`、`mysql`），构建时去掉 `--target modelgate`，再运行 `ctest --test-dir build/local-main-release -LE '^real_model$' --output-on-failure`。只验 keep-alive 时，可将上面的 CTest 过滤条件换成 `'^integration_keep_alive$'`。
+全量回归需额外安装 MySQL 服务端和客户端（`mysqld`、`mysql`）。运行 `bash scripts/test.sh` 构建全部目标并执行默认套件，不需要真实模型。脚本会保存逐项结果：全量为 `build/local-main-release/test-results.log`，快速为 `build/local-main-release/test-results-quick.log`。也可在已完成全量构建后直接运行 `ctest --test-dir build/local-main-release --output-on-failure`。
 
 Mock 脚本优先使用 `MODELGATE_BIN`，其次是 `build/modelgate`，最后是 `build/local-main-release/modelgate`；若同时保留多个构建，可用 `MODELGATE_BIN=build/local-main-release/modelgate` 明确指定。CTest 使用 `--test-dir` 对应的构建。
 
@@ -94,10 +94,10 @@ JSON / SSE 终态 ──► Finalize（CAS） ──► 审计队列 ──► �
 | 用途 | 入口 |
 | --- | --- |
 | 网关与构建 | [`src/`](src/)、[`include/`](include/) 是网关、网络、线程池和日志代码；[`console/`](console/) 的管理页面由 [CMake](CMakeLists.txt) 嵌入二进制。 |
-| 测试与文档 | [`tests/`](tests/) 存放 C++ 和 Python 用例，[`scripts/`](scripts/) 存放演示、压测与打包工具，[`.github/workflows/`](.github/workflows/) 是 CI；另见 [API](docs/API.md)、[演示](docs/DEMO.md)、[控制台](docs/CONSOLE.md)。 |
+| 测试与文档 | [`tests/`](tests/) 存放 C++ 和 Python 用例，[`scripts/`](scripts/) 存放测试入口、演示及打包脚本，[`.github/workflows/`](.github/workflows/) 是 CI；另见 [API](docs/API.md)、[演示](docs/DEMO.md)、[控制台](docs/CONSOLE.md)。 |
 | 运行与部署 | [`config/`](config/)、[`deploy/`](deploy/) 存放示例配置、Compose 和运维样例，[`migrations/`](migrations/) 存放 MySQL 迁移，[`Dockerfile`](Dockerfile) 定义容器构建；详见[部署文档](docs/DEPLOYMENT.md)。 |
 
-本地构建及测试日志位于 Git 忽略的 `build/`，本地交付及验证产物位于 `dist/`。历史实验见[验收报告](docs/FINAL_VALIDATION.md)；原始记录保留在 Git 的 `docs/validation/`，不随发布压缩包分发。
+本地构建及测试日志位于 Git 忽略的 `build/`，本地交付及验证产物位于 `dist/`。历史实验见[验收报告](docs/FINAL_VALIDATION.md)；[证据索引](docs/validation/README.md)列出保留的原始记录和公开固定历史取回方法；原始附件不随发布压缩包分发。
 
 ## 来源说明
 

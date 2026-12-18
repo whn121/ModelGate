@@ -2,6 +2,7 @@
 #include "RequestContext.h"
 #include <algorithm>
 #include <cassert>
+#include <cstdio>
 #include <cerrno>
 #include <filesystem>
 #include <fstream>
@@ -334,4 +335,5 @@ int main()
     }
     assert(rejected);
     std::filesystem::remove_all(c.directory);
+    std::printf("Evidence: rotated WAL into %zu segments; truncating an older segment was rejected\n", paths.size());
 }

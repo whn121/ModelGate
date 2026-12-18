@@ -15,6 +15,14 @@ class Handler(BaseHTTPRequestHandler):
     count = 0
     cancelled = threading.Event()
 
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionResetError:
+            # The gateway may reset a pooled connection while the mock waits for
+            # its next request. Active-transfer cancellation is checked in do_POST.
+            self.close_connection = True
+
     def log_message(self, *_):
         pass
 

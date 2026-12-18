@@ -2,6 +2,7 @@
 #include "HttpProtocol.h"
 
 #include <cassert>
+#include <cstdio>
 #include <string>
 
 namespace
@@ -131,5 +132,7 @@ int main()
         HttpProtocol p;
         assert(p.parse(b) == ParseResult::ERROR);
     }
+    std::puts("Evidence: complete HTTP requests parsed; partial body NEED_MORE -> OK; "
+              "duplicate Content-Length rejected; oversized body -> 413");
     return 0;
 }

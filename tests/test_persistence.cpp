@@ -1,6 +1,7 @@
 #include "Persistence.h"
 #include "RequestContext.h"
 #include <cassert>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <thread>
@@ -45,6 +46,9 @@ int main()
         assert(stats["audit_inflight"] == 0);
         p.Enqueue(Record(RandomId()));
         assert(p.Stats()["audit_after_stop_total"] == 1);
+        std::printf("Evidence: generated=%d, dropped=%d, queued_after_stop=%d, inflight_after_stop=%d\n",
+                    stats["audit_generated_total"].get<int>(), stats["audit_dropped_total"].get<int>(),
+                    stats["audit_queue_size"].get<int>(), stats["audit_inflight"].get<int>());
     }
     if (const char *socket = std::getenv("MODELGATE_TEST_MYSQL_SOCKET"))
     {

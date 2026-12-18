@@ -154,5 +154,7 @@ int main()
         assert(!modelgate::ParseConfig(j, parsed, error));
         assert(error == "CONFIG_TOO_LARGE");
     }
+    std::puts("Evidence: invalid upstream URLs rejected; rpm_burst=3 and receive_timeout_ms=300 survive round-trip; "
+              "oversized configuration rejected");
     return 0;
 }

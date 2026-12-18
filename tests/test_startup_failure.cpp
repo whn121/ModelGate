@@ -8,6 +8,7 @@
 #include "ThreadPool/IoThreadPool.h"
 #include "ThreadPool/WorkThreadPool.h"
 #include <cassert>
+#include <cstdio>
 #include <cerrno>
 #include <filesystem>
 #include <system_error>
@@ -80,5 +81,8 @@ int main(int argc, char **argv)
     }
     assert(caught);
     assert(fail_after == -1);
-    assert(descriptors() == before);
+    const auto after = descriptors();
+    assert(after == before);
+    std::printf("Evidence: component=%s, injected thread-start error=EAGAIN, open descriptors=%zu -> %zu\n",
+                argv[1], before, after);
 }

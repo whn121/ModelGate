@@ -38,6 +38,8 @@ def main():
         assert status == 200 and b"[DONE]" in body and b"provider-v2" in body
         eventually(lambda: b"modelgate_requests_success_total 2\n" in
                    call(gateway, "/admin/metrics", "GET", key=ADMIN)[2])
+        print(f"Evidence: unauthenticated admin=401, stale write=409; served_model={instance['served_model']}, "
+              f"weight={instance['weight']}; SSE status={status} with [DONE]", flush=True)
 
 
 if __name__ == "__main__":

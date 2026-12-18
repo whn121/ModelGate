@@ -59,6 +59,10 @@ def main():
                     status, _, body = call(port, body=chat(stream=True))
                     assert status == 200 and b'data: [DONE]' in body
                     eventually(lambda: permits(0))
+                    denied = ('503 STREAM_ADMISSION_LIMIT, queued request 503 QUEUE_TIMEOUT' if quota == 3
+                              else '429 CONCURRENCY_LIMIT')
+                    print(f'Evidence: concurrency quota={quota}, rejection={denied}; '
+                          f'after release status={status} with [DONE], permits=0', flush=True)
         finally:
             server.shutdown()
             thread.join()
