@@ -176,6 +176,6 @@
 - `tests/test_quota_redis.cpp`
 - `tests/test_quota_regression.cpp`
 
-原始证据目录中新增文件数：117；清单见 `docs/validation/final/evidence-inventory.json`。
+原始证据目录中新增文件数：117；见[当时的证据清单](https://github.com/whn121/ModelGate/blob/450894391f840e00b2344947691344d2eec6c49b/docs/validation/final/evidence-inventory.json)。清单保留旧路径与 SHA-256，按封存提交复验，见[取回与校验说明](https://github.com/whn121/ModelGate/blob/main/docs/validation/README.md#按旧路径复验)。
 
 发布前追加仅修复 bucket TTL 对 Redis 回拨冻结区间的保留，并增加真实 Redis 回归；在原17/17之外重新全量验收最终源代码。源码独立提交，不覆盖先前历史。

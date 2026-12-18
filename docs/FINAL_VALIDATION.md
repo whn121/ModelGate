@@ -236,7 +236,7 @@ WSL2 Linux x86_64 6.6.114.1，Ubuntu 24.04 用户态，GCC 13.3.0、Python 3.12.
 | tsan2-ctest | `ctest --test-dir /tmp/modelgate-delivery-tsan2 -V -j2` | 54.677 | FAIL，2/17，默认映射错误；`tsan2-ctest.log` |
 | tsan-compatible-clock-ctest | `setarch x86_64 -R ctest --test-dir /tmp/modelgate-delivery-tsan2 -V -j2` | 90.099 | PASS，17/17；`tsan-compatible-clock-ctest.log` |
 
-直接复现路径：`ctest --test-dir /tmp/modelgate-delivery-release3 -V -j2`；ASan 同理替换目录；TSan 运行 `setarch x86_64 -R ctest --test-dir /tmp/modelgate-delivery-tsan2 -V -j2`。构建选项见上表，不混用 sanitizer。最后 TTL 修正后 sanitizer 在相同配置目录增量重建（完整 build 日志 modelgate-asan-final-clock-build.log / modelgate-tsan-final-clock-build.log，未单独计墙钟耗时），再全量执行。Release3 则为全新干净构建。
+直接复现路径：`ctest --test-dir /tmp/modelgate-delivery-release3 -V -j2`；ASan 同理替换目录；TSan 运行 `setarch x86_64 -R ctest --test-dir /tmp/modelgate-delivery-tsan2 -V -j2`。构建选项见上表，不混用 sanitizer。最后 TTL 修正后 sanitizer 在相同配置目录增量重建（ASan/UBSan 与 TSan 的增量构建输出逐字节相同，见[保留的完整 build 日志](https://github.com/whn121/ModelGate/blob/main/docs/validation/final/modelgate-asan-final-clock-build.log)及[旧路径索引](https://github.com/whn121/ModelGate/blob/main/docs/validation/README.md#日志去重索引)；未单独计墙钟耗时），再全量执行。Release3 则为全新干净构建。
 
 ## 验收要求映射
 
