@@ -104,3 +104,49 @@ Writer 独占最多8个 prepared INSERT 句柄，按完整 SQL（包括行数）
 ## 控制台与模型版本映射
 
 `CMakeLists.txt` 在构建时嵌入 `console/` 静态资源。`ModelGateService::Process` 返回不包含机密的页面，运行时接口仍走 `ModelGateService::Admin`；控制端带认证和 `If-Match`，没有独立前端进程或配置缓存写入路径。`UpstreamRegistry::Pick` 对同一公开模型内符合健康、熔断和排除集合的实例做平滑加权轮询；重试不修改首尝试的权重状态。入站的公开模型决定准入与账本聚合；只有配置了 `served_model` 的实例在出站前改写模型名，SSE 提交后仍不得自动切换。
+
+## 来源与贡献
+
+ModelGate 采用 [MIT 许可](../LICENSE)。网络层沿用并修改了 [EchoNet](https://github.com/whn121/EchoNet) 的 Reactor/epoll、连接管理、缓冲区、线程池、Server 生命周期和信号处理。libcurl、hiredis、MySQL 等是第三方依赖，与这部分源码复用不同。
+
+网关层新增 HTTP/1.1 请求解析、OpenAI 兼容非流式调用、模型路由、健康检查与故障摘除、SSE 分块转发、全局 RPM/TPM/并发配额、Prometheus 文本指标及相应配置和测试。旧 Agent 项目的工具治理、审批、任务 lease/reaper、审计链和 MySQL 任务状态机已移除；网关不运行 Agent 业务，也不负责推理。
+
+### 开发与测试分工
+
+| 变更与分工记录 | 开发 | 测试与验收 |
+| --- | --- | --- |
+| Redis 续租故障隔离 `3369863`（[分工记录](https://github.com/whn121/ModelGate/commit/72def1f42a3ad9966a1acb1dd18aeff5be6e2bc7)） | 维护者提出排查目标和约束，AI 编程助手实现故障隔离。 | AI 编程助手执行了[补丁测试](GATEWAY_VALIDATION.md#续租和完成队列复核)。 |
+| [逐模型轮询 `72def1f`](https://github.com/whn121/ModelGate/commit/72def1f42a3ad9966a1acb1dd18aeff5be6e2bc7) | AI 编程助手参与修复。 | AI 编程助手参与[路由验收](GATEWAY_VALIDATION.md#多模型轮询与真实上游路由复核2026-12-14)。 |
+| [离线 TPM、权重路由、模型名映射和控制台 `639341a`](https://github.com/whn121/ModelGate/commit/639341a47c4b5293b69ad71493682e644af76bd9) | Codex 辅助实现这四项功能。 | Codex 辅助[验证这些功能](RELEASE_VALIDATION.md)。 |
+
+以上是项目增量和已有分工记录，不是维护者独立手写清单。Git 作者字段和测试结果不能证明谁提出方案、定位根因、编写代码或亲自验证。个人贡献只列可核对且亲自做过的工作，底座分工以 EchoNet 原项目记录为准。
+
+### 网络层演进
+
+EchoNet 和 ModelGate 的 Git 根提交相互独立。以下日期是提交日期，不是 GitHub 建仓时间。
+
+| 日期 | 仓库与提交 | 变更 |
+| --- | --- | --- |
+| 2026-06-03 | [EchoNet `7365a3e`](https://github.com/whn121/EchoNet/commit/7365a3efcd2bc7057c7d7274f46662c6c30adc57) | Socket 回显服务。 |
+| 2026-06-14 | [EchoNet `dad74ac`](https://github.com/whn121/EchoNet/commit/dad74acb39329ab3cb859c4b9c504c8af0b735f8) | 引入 EventLoop 和 Channel，由 Reactor 分发连接事件。 |
+| 2026-06-23 | [EchoNet `d05ab55`](https://github.com/whn121/EchoNet/commit/d05ab55a68cc0e5027693007630200fa6017e56e) | 演进为多 Reactor，分离 I/O 线程池与工作线程池。 |
+| 2026-10-12 | [EchoNet `7f1d4e8`](https://github.com/whn121/EchoNet/commit/7f1d4e83b29bffa9d89a6966aff9e4b8b1883358) | 调整连接生命周期和事件处理。 |
+| 2026-12-09 | [ModelGate `5c2414e`](https://github.com/whn121/ModelGate/commit/5c2414e9dd18581a00be9212736be9e11bd6c10a) | 多模型网关初版已包含网络层。 |
+| 2026-12-15 | [ModelGate `ecb8989`](https://github.com/whn121/ModelGate/commit/ecb89897d0d713bd0a3425349fd8423968089f49) | 区分写端半关闭与完整挂断，在关闭前处理已收齐的 HTTP 请求。 |
+
+以 `Channel` 为例，EchoNet `7f1d4e8` 与 ModelGate `5c2414e` 中的头文件和实现文件分别逐字节相同。两个仓库在同级目录时，从 ModelGate 根目录运行以下命令可比较两组 Git 对象，结果不受工作区修改影响：
+
+```sh
+git -C ../EchoNet ls-tree -r 7f1d4e8 -- include/Reactor/Channel.h src/Reactor/Channel.cpp
+git ls-tree -r 5c2414e -- include/Reactor/Channel.h src/Reactor/Channel.cpp
+```
+
+网关后续改变了事件处理方式：[Channel](../src/Reactor/Channel.cpp) 收到 `EPOLLRDHUP` 时继续读剩余数据，[Connection](../src/Net/Connection.cpp) 在响应结束后检查已缓冲的下一条请求。若客户端已经关闭写端，完整请求仍可获得响应，不完整尾部不会转发。[TCP 回归测试](../tests/integration_keep_alive.py)同时核对响应正文、EOF 和上游实际收到的请求数，见[运行命令与结果](RESUME_EVIDENCE.md)。
+
+### 交付与验收记录
+
+- **2026-12-10 首轮**：从 `main` 干净基线 `63137ae` 开始，保留 Reactor、Connection、EventLoop 和 HTTP 基础。`a605924` 引入鉴权、共享配额和持久化管理。Redis/MySQL 与双进程测试使用专用临时本地服务。报告见 `git show 8977cb1:docs/TEST_REPORT.md`，交付包的 `DELIVERY_MANIFEST.json` 记录最终提交和变更。
+- **2026-12-10 第二轮**：从干净基线 `26c7aff` 开始，`3a06bff` 在原 Reactor、HTTP 解析、请求生命周期和上游/SSE 机制上加入 Redis 连接预算和 WAL 恢复；迁移 `092e2c5` 只提高配置时间戳精度。使用本机 Redis/MySQL 和两个网关进程验证。报告见 `git show 8977cb1:docs/round2/README.md`，归档清单记录全部提交和逐文件 SHA-256。后续 `b021b14` 涉及流量隔离、异步流与账本验证。
+- **2026-12-14 复验**：WSL 从 `72def1f` 开始，保留已有的 SSE 故障回归和容量脚本改动。性能、故障和真实模型的实测范围见[复验记录](RELEASE_VALIDATION.md)。
+
+[真实模型验收](REAL_MODEL_ACCEPTANCE.md)使用本机 llama.cpp 和 Qwen2.5-0.5B GGUF，与 Mock 压测分开。当前用法和限制见[部署](DEPLOYMENT.md)与[测试指南](TESTING.md)。

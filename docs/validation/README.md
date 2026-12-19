@@ -3,7 +3,7 @@
 ## 当前查阅与复验入口
 
 - [运行测试](../TESTING.md)、[演示](../DEMO.md)、[真实模型验收](../REAL_MODEL_ACCEPTANCE.md)：区分 Mock 回归与本机 llama.cpp 功能验证。
-- [简历证据](../RESUME_EVIDENCE.md)、[来源与分工](../../PROVENANCE.md)：以可复核的实现和实测为准，不把项目功能等同于个人独立贡献。
+- [简历证据](../RESUME_EVIDENCE.md)、[来源与贡献](../ARCHITECTURE.md#来源与贡献)：以可复核的实现和实测为准，不把项目功能等同于个人独立贡献。
 - [过载与账本复验](../GATEWAY_VALIDATION.md)、[2026-12-14 复验](../RELEASE_VALIDATION.md)：保留复跑入口、实验条件和未覆盖的风险。
 
 ## 历史报告与原始记录
