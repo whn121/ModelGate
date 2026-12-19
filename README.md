@@ -32,7 +32,7 @@ bash scripts/test.sh --quick
 | 双副本共享 TPM | 两个网关共用[临时 Redis](tests/integration_batch_tpm.py#L15)。[限额断言](tests/integration_batch_tpm.py#L46)比较开关前后：未限额时在线被拒（`TPM_LIMIT`）；启用离线 TPM 上限后，离线请求被拒（`BATCH_TPM_LIMIT`），在线返回 `200`。这和 Mock 演示中的并发槽位是两种不同的限制。 |
 | 真实模型故障切换 | [本机 llama.cpp 验收](docs/REAL_MODEL_ACCEPTANCE.md)单独记录单上游退出后切换、全部不可用返回 `503`、重启后恢复 `200`，不计入默认 CTest。 |
 
-快速回归使用临时 Redis，不需要 MySQL。上方回归证据记录了此前 WSL/GCC Release 本地全量回归 **32/32**（不含真实模型）。全量回归使用临时 Redis 和 MySQL，推理走 Mock；[测试指南](docs/TESTING.md)列出数据库、Sanitizer 和真实模型测试依赖。
+快速回归使用临时 Redis，不需要 MySQL。上方回归证据记录了 `50fefad` 的 WSL/GCC Release 本地全量回归 **35/35**（不含真实模型）。全量回归使用临时 Redis 和 MySQL，推理走 Mock；[测试指南](docs/TESTING.md)列出数据库、Sanitizer 和真实模型测试依赖。
 
 <a name="构建"></a>
 <a name="构建和试跑"></a>
@@ -64,7 +64,7 @@ Client ──► Acceptor + IO Reactor（epoll LT，HTTP/1.1 解析）
 JSON / SSE 终态 ──► Finalize（CAS） ──► 审计队列 ──► 可选 WAL ──► MySQL
 ```
 
-- **线程与连接**：主 Reactor accept，每个 IO 线程一个事件循环。epoll 事件携带 fd + generation，避免 fd 复用时旧事件命中新连接。IO 线程只负责解析和收发，不执行 Redis/MySQL/curl；业务、管理和同步流式使用独立的有界池，过期任务由 reaper 回收。
+- **线程与连接**：主 Reactor accept，每个 IO 线程一个事件循环。epoll 事件携带 fd + generation，避免 fd 复用时旧事件命中新连接。IO 线程只负责解析和收发，不执行 Redis/MySQL/curl；业务、管理和同步流式使用独立的有界池，过期任务由 reaper 回收。意图写入使用最多 4 条按需 MySQL 连接，连接池锁只保护借还、不跨 SQL 执行；正常关停会排空已同步的 WAL 批次。
 - **路由与配置**：网关在同一模型的健康实例间选择上游。MySQL 保存动态配置的 JSON 快照，各副本轮询并原子替换不可变 Snapshot；管理写入使用 `If-Match` 做乐观并发控制。内置 `/console` 可查看指标、修改上游权重、查询用量。
 - **落盘与收尾**：`Finalize` 通过 CAS 保证只有一个路径执行终态收尾。启用 WAL 时，先 `fdatasync` 再写库，数据库 COMMIT 后推进 checkpoint，重启可按本地主键幂等重放。
 
@@ -79,6 +79,7 @@ JSON / SSE 终态 ──► Finalize（CAS） ──► 审计队列 ──► �
 | 双网关，8 条离线长流 + 慢读，在线 JSON / SSE 各 25/s | 开启离线并发上限后，两类在线请求的完整数均从 0/189 提升到 189/189，每轮拒绝 4/8 条离线流。 |
 | 单 SSE worker，一个慢读客户端 | 在线 SSE 在同步模式下为 0/120（全部排队超时），异步模式下为 120/120。 |
 | 修复异步流暂停时 curl multi 忙轮询 | 12 秒内双网关 CPU 时间从约 24.5 秒降到 1.15 秒。 |
+| 单机 125 RPS × 180 秒 Mock 混合流量（旧 `e6e1c74` / 新 `50fefad`） | 每版 22,500 个请求成功、5,625 条 SSE 完整；SSE 首内容 P99 45.6→27.6 ms；重启后按请求 ID 对账一致；[条件、原始样本和边界](docs/benchmarks/mixed-125rps-2026-12-19.md)。 |
 | 单网关 JSON，并发 64，Redis + MySQL 全链路 | 约 2300 QPS，P99 约 36 ms。 |
 
 ## 已知限制

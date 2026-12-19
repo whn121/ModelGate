@@ -37,6 +37,34 @@ half-closed and incomplete-tail cases exactly one chat request is forwarded;
 the explicit-close case forwards zero. This is a local TCP/Mock-upstream test,
 not a production network test.
 
+## C++: slow usage-intent isolation (`50fefad`)
+
+- Commit: `50fefad` (`fix: isolate usage intent writes and harden gateway shutdown`)
+- Test: `tests/integration_tenant_platform.py::intent_isolation`
+- Design: at most 4 on-demand MySQL connections per gateway for usage-intent
+  writes; the pool lock covers checkout/return only and does not span SQL
+  execution.
+- Command:
+
+```sh
+ctest --test-dir build/local-main-release -R '^integration_tenant_platform$' -V
+```
+
+Key output:
+
+```text
+{"case": "independent-usage-intent",
+ "stream_completed_before_batch_unblocked": true,
+ "confirmed_attempts": 2}
+1/1 Test #17: integration_tenant_platform ... Passed
+```
+
+The test blocks a batch usage-intent insert with a MySQL trigger, then sends an
+online SSE request and asserts it completes before the blocked batch insert is
+released; both requests end `confirmed`. It covers the intent-write path, not a
+whole-database or storage outage. Pool exhaustion still follows the normal
+queue timeout path.
+
 ## AI: real-model failover
 
 - Source and recorded acceptance: `docs/REAL_MODEL_ACCEPTANCE.md`
