@@ -72,6 +72,23 @@ The pre-fix single-connection baseline is `e6e1c74`; in the local fault contrast
 the old online SSE returned `503` while the batch intent held the single
 connection. The committed regression above asserts the fixed path.
 
+### Intent inserted after the request expired or was cancelled (`0bdeca1`)
+
+- Test: `tests/integration_tenant_platform.py::intent_after_insert`
+- The test blocks all four MySQL slots twice and confirms the blocks through
+  `processlist`. In the first round four requests exceed their deadline; in the
+  second round one JSON and one asynchronous SSE connection receive TCP RST
+  while the timer/insert gap is held, and two other requests complete normally.
+- Observed/asserted outcome: four `504` timeouts and two cancellations (gateway
+  audit `499`, not a client response) were **not dispatched**; their attempts
+  are `not_sent` and usage is `NULL`; only the other two requests are
+  `confirmed`. The test checks Mock requests, gateway metrics, lease recovery,
+  and the three tables joined by request ID.
+- Boundary: the eight INSERTs all succeeded; this does not prove SQL can be
+  interrupted. It is different from a database-read timeout that leaves a
+  `pending` attempt with an unknown upstream result. Details:
+  `docs/TESTING.md#意图写入成功后请求已经失效`.
+
 ## AI: real-model failover
 
 - Source and recorded acceptance: `docs/REAL_MODEL_ACCEPTANCE.md`
