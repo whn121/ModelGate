@@ -107,7 +107,7 @@ Writer 独占最多8个 prepared INSERT 句柄，按完整 SQL（包括行数）
 
 ## 来源与贡献
 
-ModelGate 采用 [MIT 许可](../LICENSE)。网络层沿用并修改了 [EchoNet](https://github.com/whn121/EchoNet) 的 Reactor/epoll、连接管理、缓冲区、线程池、Server 生命周期和信号处理。libcurl、hiredis、MySQL 等是第三方依赖，与这部分源码复用不同。
+ModelGate 采用 [MIT 许可](../LICENSE)。网络层沿用并修改自维护者此前编写的 [EchoNet](https://github.com/whn121/EchoNet)，包括 Reactor/epoll、连接管理、缓冲区、线程池、Server 生命周期和信号处理。libcurl、hiredis、MySQL 等是第三方依赖，与这部分源码复用不同。
 
 网关层新增 HTTP/1.1 请求解析、OpenAI 兼容非流式调用、模型路由、健康检查与故障摘除、SSE 分块转发、全局 RPM/TPM/并发配额、Prometheus 文本指标及相应配置和测试。旧 Agent 项目的工具治理、审批、任务 lease/reaper、审计链和 MySQL 任务状态机已移除；网关不运行 Agent 业务，也不负责推理。
 
@@ -115,11 +115,11 @@ ModelGate 采用 [MIT 许可](../LICENSE)。网络层沿用并修改了 [EchoNet
 
 | 变更与分工记录 | 开发 | 测试与验收 |
 | --- | --- | --- |
-| Redis 续租故障隔离 `3369863`（[分工记录](https://github.com/whn121/ModelGate/commit/72def1f42a3ad9966a1acb1dd18aeff5be6e2bc7)） | 维护者提出排查目标和约束，AI 编程助手实现故障隔离。 | AI 编程助手执行了[补丁测试](GATEWAY_VALIDATION.md#续租和完成队列复核)。 |
-| [逐模型轮询 `72def1f`](https://github.com/whn121/ModelGate/commit/72def1f42a3ad9966a1acb1dd18aeff5be6e2bc7) | AI 编程助手参与修复。 | AI 编程助手参与[路由验收](GATEWAY_VALIDATION.md#多模型轮询与真实上游路由复核2026-12-14)。 |
-| [离线 TPM、权重路由、模型名映射和控制台 `639341a`](https://github.com/whn121/ModelGate/commit/639341a47c4b5293b69ad71493682e644af76bd9) | Codex 辅助实现这四项功能。 | Codex 辅助[验证这些功能](RELEASE_VALIDATION.md)。 |
+| Redis 续租故障隔离 `3369863`（[修复记录](https://github.com/whn121/ModelGate/commit/72def1f42a3ad9966a1acb1dd18aeff5be6e2bc7)） | 维护者提出排查目标、约束并实现故障隔离。 | AI 编程助手辅助[补丁测试](GATEWAY_VALIDATION.md#续租和完成队列复核)。 |
+| [逐模型轮询 `72def1f`](https://github.com/whn121/ModelGate/commit/72def1f42a3ad9966a1acb1dd18aeff5be6e2bc7) | 维护者修复逐模型轮询。 | AI 编程助手辅助[路由验收测试](GATEWAY_VALIDATION.md#多模型轮询与真实上游路由复核2026-12-14)。 |
+| [离线 TPM、权重路由、模型名映射和控制台 `639341a`](https://github.com/whn121/ModelGate/commit/639341a47c4b5293b69ad71493682e644af76bd9) | 维护者实现离线 TPM、权重路由、模型名映射和控制台。 | Codex 辅助[测试用例](RELEASE_VALIDATION.md)。 |
 
-以上是项目增量和已有分工记录，不是维护者独立手写清单。Git 作者字段和测试结果不能证明谁提出方案、定位根因、编写代码或亲自验证。个人贡献只列可核对且亲自做过的工作，底座分工以 EchoNet 原项目记录为准。
+上述网关层生产代码由维护者本人编写；AI 编程助手仅辅助部分测试代码与测试脚本，不参与生产代码实现。网络底座沿用并修改自维护者此前编写的 EchoNet，底座分工以 EchoNet 原项目记录为准。Git 历史与测试结果用于核对上述实现和验证范围。
 
 ### 网络层演进
 

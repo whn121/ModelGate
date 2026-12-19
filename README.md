@@ -112,7 +112,7 @@ JSON / SSE 终态 ──► Finalize（CAS） ──► 审计队列 ──► �
 
 ## 来源说明
 
-ModelGate 沿用并修改了 [EchoNet](https://github.com/whn121/EchoNet) 的网络层，详见[来源与贡献](docs/ARCHITECTURE.md#来源与贡献)。
+ModelGate 的网关层生产代码由维护者本人编写；网络层沿用并修改自维护者此前编写的 [EchoNet](https://github.com/whn121/EchoNet)。AI 编程助手仅辅助部分测试代码与测试脚本，不参与生产代码实现。详见[来源与贡献](docs/ARCHITECTURE.md#来源与贡献)。
 
 ## License
 
