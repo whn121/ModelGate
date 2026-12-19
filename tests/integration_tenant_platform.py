@@ -175,6 +175,8 @@ def summary(target, upstream_id='up-a'):
 
 def ledger(proc, up, svc):
     cfg = configure(up, svc['redis'], 'ledger', isolated=True)
+    # MySQL persists this dynamic limit for the later four-slot exhaustion test.
+    cfg['listen']['max_concurrency'] = 6
     cfg['mysql'] = svc['mysql_config']
     cfg['agents'].append({'agent_id': 'meter', 'models': ['m'], 'limits': {'tpm': 20},
                           'keys': [{'key_id': 'meter', 'digest': hashlib.sha256(METER.encode()).hexdigest()}]})
@@ -262,15 +264,13 @@ def ledger(proc, up, svc):
     proc.stop(gate)
 
 
-def intent_isolation(proc, up, svc):
-    cfg = configure(up, svc['redis'], 'intent-isolation', isolated=True)
-    cfg['mysql'] = {**svc['mysql_config'], 'timeout_seconds': 5}
-    cfg['audit'] = {'usage_ledger': True}
+@contextmanager
+def block_batch_inserts(proc, svc):
+    cfg = svc['mysql_config']
     sql = lambda query: svc['sql']('USE modelgate; ' + query)
-    gate, target = gateway(proc, cfg, 'intent-isolation')
     lock = 'modelgate-test-hold-batch-intent'
     holder = proc.start(['mysql', '--no-defaults', '--protocol=SOCKET', '-uroot',
-                         '-S', cfg['mysql']['socket'], '-e', f"SELECT GET_LOCK('{lock}',0); DO SLEEP(15)"],
+                         '-S', cfg['socket'], '-e', f"SELECT GET_LOCK('{lock}',0); DO SLEEP(15)"],
                         'intent-lock-holder')
     try:
         eventually(lambda: sql(f"SELECT IS_USED_LOCK('{lock}')").isdigit())
@@ -278,35 +278,90 @@ def intent_isolation(proc, up, svc):
         sql("\nDELIMITER //\nCREATE TRIGGER hold_batch_intent BEFORE INSERT ON usage_attempts FOR EACH ROW "
             f"BEGIN IF NEW.traffic_class='batch' THEN DO GET_LOCK('{lock}', 10); "
             f"DO RELEASE_LOCK('{lock}'); END IF; END//\nDELIMITER ;\n")
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            before = metric(target, 'upstream_requests_total')
-            slow = executor.submit(call, target, body=chat(), key=BATCH, timeout=8)
-            try:
-                # Confirm the first INSERT is blocked in MySQL, not just waiting at the gateway.
-                blocked = "SELECT COUNT(*) FROM information_schema.processlist WHERE STATE LIKE '%user lock%'"
-                eventually(lambda: sql(blocked) == '1')
-                assert metric(target, 'usage_intent_pool_in_use') == 1
-                fast = call(target, body=chat(stream=True), timeout=3)
-                assert fast[0] == 200 and fast[2].endswith(DONE), fast
-                assert not slow.done() and sql(f"SELECT IS_USED_LOCK('{lock}')") == str(holder_id)
-                assert metric(target, 'upstream_requests_total') == before + 1
-            finally:
-                sql(f'KILL CONNECTION {holder_id}')
-            done = slow.result(timeout=5)
-            assert done[0] == 200, done
-        assert metric(target, 'usage_intent_pool_in_use') == 0
-        assert metric(target, 'usage_intent_pool_wait_seconds_count') == 2
-        assert metric(target, 'usage_intent_db_seconds_count') == 2
-        assert metric(target, 'usage_intent_pool_timeouts_total') == 0
-        ids = [result[1]['X-Request-Id'] for result in (fast, done)]
-        assert ids[0] != ids[1]
-        for rid in ids:
-            eventually(lambda: sql(f"SELECT meter_state FROM usage_attempts WHERE request_id='{rid}'") == 'confirmed')
-        print(json.dumps({'case': 'independent-usage-intent', 'stream_completed_before_batch_unblocked': True,
-                          'confirmed_attempts': 2}), flush=True)
+        yield lock, holder_id
     finally:
         proc.stop(holder)
         sql('DROP TRIGGER IF EXISTS hold_batch_intent')
+
+
+def intent_isolation(proc, up, svc):
+    cfg = configure(up, svc['redis'], 'intent-isolation', isolated=True)
+    cfg['mysql'] = {**svc['mysql_config'], 'timeout_seconds': 5}
+    cfg['audit'] = {'usage_ledger': True}
+    sql = lambda query: svc['sql']('USE modelgate; ' + query)
+    gate, target = gateway(proc, cfg, 'intent-isolation')
+    try:
+        with block_batch_inserts(proc, svc) as (lock, holder_id):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                before = metric(target, 'upstream_requests_total')
+                slow = executor.submit(call, target, body=chat(), key=BATCH, timeout=8)
+                try:
+                    # Confirm the first INSERT is blocked in MySQL, not just waiting at the gateway.
+                    blocked = "SELECT COUNT(*) FROM information_schema.processlist WHERE STATE LIKE '%user lock%'"
+                    eventually(lambda: sql(blocked) == '1')
+                    assert metric(target, 'usage_intent_pool_in_use') == 1
+                    fast = call(target, body=chat(stream=True), timeout=3)
+                    assert fast[0] == 200 and fast[2].endswith(DONE), fast
+                    assert not slow.done() and sql(f"SELECT IS_USED_LOCK('{lock}')") == str(holder_id)
+                    assert metric(target, 'upstream_requests_total') == before + 1
+                finally:
+                    sql(f'KILL CONNECTION {holder_id}')
+                done = slow.result(timeout=5)
+                assert done[0] == 200, done
+            assert metric(target, 'usage_intent_pool_in_use') == 0
+            assert metric(target, 'usage_intent_pool_wait_seconds_count') == 2
+            assert metric(target, 'usage_intent_db_seconds_count') == 2
+            assert metric(target, 'usage_intent_pool_timeouts_total') == 0
+            ids = [result[1]['X-Request-Id'] for result in (fast, done)]
+            assert ids[0] != ids[1]
+            for rid in ids:
+                eventually(lambda: sql(f"SELECT meter_state FROM usage_attempts WHERE request_id='{rid}'") == 'confirmed')
+            print(json.dumps({'case': 'independent-usage-intent', 'stream_completed_before_batch_unblocked': True,
+                              'confirmed_attempts': 2}), flush=True)
+    finally:
+        proc.stop(gate)
+
+
+def intent_pool_exhaustion(proc, up, svc):
+    # Leave online worker and admission capacity free; only the ledger pool is saturated.
+    cfg = configure(up, svc['redis'], 'intent-full', isolated=True)
+    cfg['listen'].update(batch_threads=4, batch_admission_limit=4, stream_admission_limit=6,
+                         max_concurrency=6, queue_timeout_ms=350)
+    cfg['traffic']['batch_concurrency'] = 4
+    cfg['mysql'] = {**svc['mysql_config'], 'timeout_seconds': 5}
+    cfg['audit'] = {'usage_ledger': True}
+    sql = lambda query: svc['sql']('USE modelgate; ' + query)
+    gate, target = gateway(proc, cfg, 'intent-full')
+    try:
+        Fixture.intent_probe_received.clear()
+        with block_batch_inserts(proc, svc) as (_, holder_id), ThreadPoolExecutor(max_workers=4) as workers:
+            requests = [workers.submit(call, target, key=BATCH, body=chat(), timeout=8) for _ in range(4)]
+            try:
+                blocked = "SELECT COUNT(*) FROM information_schema.processlist WHERE STATE LIKE '%user lock%'"
+                eventually(lambda: sql(blocked) == '4', 3)
+                assert metric(target, 'usage_intent_pool_in_use') == 4
+                failed = call(target, body=chat(test_case='intent-probe'), timeout=3)
+                assert error(failed) == (503, 'USAGE_INTENT_UNAVAILABLE'), failed
+                assert metric(target, 'usage_intent_pool_timeouts_total') == 1
+                assert metric(target, 'upstream_requests_total') == 0
+                assert not Fixture.intent_probe_received.is_set()
+            finally:
+                sql(f'KILL CONNECTION {holder_id}')
+            done = [future.result(timeout=5) for future in requests]
+        assert metric(target, 'usage_intent_pool_in_use') == 0
+        assert not Fixture.intent_probe_received.is_set()
+        done.append(call(target, body=chat(test_case='intent-recovered')))
+        assert Fixture.intent_probe_received.is_set()
+        assert all(result[0] == 200 for result in done), done
+        ids = {result[1]['X-Request-Id'] for result in done}
+        assert len(ids) == 5 and metric(target, 'upstream_requests_total') == 5
+        for rid in ids:
+            eventually(lambda: sql(f"SELECT meter_state FROM usage_attempts WHERE request_id='{rid}'") == 'confirmed')
+        rejected = failed[1]['X-Request-Id']
+        assert sql(f"SELECT COUNT(*) FROM usage_attempts WHERE request_id='{rejected}'") == '0'
+        print(json.dumps({'case': 'intent-pool-exhaustion', 'rejected_before_dispatch': 1,
+                          'confirmed_attempts': 5, 'recovered': True}), flush=True)
+    finally:
         proc.stop(gate)
 
 
@@ -357,6 +412,7 @@ def main():
             ledger(proc, up, svc)
             replay(proc, svc)
             intent_isolation(proc, up, svc)
+            intent_pool_exhaustion(proc, up, svc)
 
 
 if __name__ == '__main__':

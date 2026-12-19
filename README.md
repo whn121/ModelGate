@@ -79,7 +79,7 @@ JSON / SSE 终态 ──► Finalize（CAS） ──► 审计队列 ──► �
 | 双网关，8 条离线长流 + 慢读，在线 JSON / SSE 各 25/s | 开启离线并发上限后，两类在线请求的完整数均从 0/189 提升到 189/189，每轮拒绝 4/8 条离线流。 |
 | 单 SSE worker，一个慢读客户端 | 在线 SSE 在同步模式下为 0/120（全部排队超时），异步模式下为 120/120。 |
 | 修复异步流暂停时 curl multi 忙轮询 | 12 秒内双网关 CPU 时间从约 24.5 秒降到 1.15 秒。 |
-| 单机 125 RPS × 180 秒 Mock 混合流量（旧 `e6e1c74` / 新 `50fefad`） | 每版 22,500 个请求成功、5,625 条 SSE 完整；SSE 首内容 P99 45.6→27.6 ms；重启后按请求 ID 对账一致；[条件、原始样本和边界](docs/benchmarks/mixed-125rps-2026-12-19.md)。 |
+| 单机 125 RPS × 180 秒 Mock 混合流量 | 新版复测 22,500 个请求成功、5,625 条 SSE 完整，首内容 P99 29.8 ms；重启逐 ID 对账一致。[复跑、交错对照与满池保护](docs/benchmarks/usage-mix-125.md) · [首次对照](docs/benchmarks/mixed-125rps-2026-12-19.md)。 |
 | 单网关 JSON，并发 64，Redis + MySQL 全链路 | 约 2300 QPS，P99 约 36 ms。 |
 
 ## 已知限制
@@ -102,7 +102,9 @@ JSON / SSE 终态 ──► Finalize（CAS） ──► 审计队列 ──► �
 
 ## 来源说明
 
-网络底座沿用并修改自 [EchoNet](https://github.com/whn121/EchoNet)。开发与测试有使用 AI 编程助手；复用范围、贡献边界和对应提交见[来源记录](PROVENANCE.md)。
+[EchoNet](https://github.com/whn121/EchoNet) 从 2026 年 6 月的 Socket 回显服务演进到多 Reactor 网络框架。ModelGate 于同年 12 月在独立仓库中沿用并修改该网络层，接入模型路由、流式转发和用量账本。两个仓库的历史分别保留，见[关键提交与 HTTP 半关闭示例](PROVENANCE.md#网络层演进)。
+
+开发与测试使用过 AI 编程助手，具体范围见[来源记录](PROVENANCE.md)。
 
 ## License
 

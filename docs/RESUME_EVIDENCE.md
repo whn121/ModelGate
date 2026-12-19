@@ -5,9 +5,10 @@ run conditions and separates functional regression from performance evidence.
 
 ## C++ / AI: mixed-traffic tail latency and ledger consistency
 
-- Local WSL Release, Mock upstream, 125 offered RPS for 180 seconds per version (3 JSON : 1 SSE). Each version completed 22,500 / 22,500 requests, including 5,625 / 5,625 complete SSE streams.
-- SSE time to first content P99: **45.634 → 27.569 ms** (`e6e1c74` → `50fefad`). Worst 4-second window P99: **93.559 → 60.525 ms**. MySQL durability settings stayed the same; audit, usage and attempt rows matched by request ID after each normal shutdown and restart.
-- [Run conditions, SSE samples and calculation](benchmarks/mixed-125rps-2026-12-19.md). One paired Mock run; the result is not capacity, real-model latency or a connection-pool-only speedup.
+- **Current 180 s run** (`50fefad`, single-host WSL Release, Mock upstream, 125 offered RPS, 3 JSON : 1 SSE): 22,500 / 22,500 requests succeeded, 5,625 / 5,625 SSE streams completed, SSE time-to-first-content P50 / P95 / P99 **12.008 / 22.611 / 29.769 ms**. Normal MySQL and gateway restarts matched audit, usage and attempt rows by request ID.
+- Three interleaved 30 s A/C/S comparisons (A `e6e1c74`, C `50fefad` four-slot, S one-slot) did **not** show lower latency for C; the connection pool is a fault-isolation mechanism, not a normal-latency optimization. [Current run, raw samples and commands](benchmarks/usage-mix-125.md).
+- **Historical first pair** (`e6e1c74` → `50fefad`): SSE P99 45.634 → 27.569 ms, worst 4-second-window P99 93.559 → 60.525 ms, each 22,500 requests. This is a historical pair, not the current headline result. [Conditions and samples](benchmarks/mixed-125rps-2026-12-19.md).
+- Boundary: single-host Mock; not capacity, real-model latency, complete generation time or a connection-pool-only speedup.
 
 ## C++: keep-alive / half-close
 
@@ -63,7 +64,9 @@ The test blocks a batch usage-intent insert with a MySQL trigger, then sends an
 online SSE request and asserts it completes before the blocked batch insert is
 released; both requests end `confirmed`. It covers the intent-write path, not a
 whole-database or storage outage. Pool exhaustion still follows the normal
-queue timeout path.
+queue timeout path. `intent_pool_exhaustion` holds all four slots, checks
+`503 USAGE_INTENT_UNAVAILABLE` before dispatch and no attempt row for that
+request, then checks five confirmed attempts after release.
 
 The pre-fix single-connection baseline is `e6e1c74`; in the local fault contrast
 the old online SSE returned `503` while the batch intent held the single
