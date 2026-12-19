@@ -8,6 +8,28 @@ using namespace modelgate;
 static bool crash_checkpoint = false;
 static bool lose_commit_ack = false;
 static bool commit_ack_lost = false;
+// Freeze one empty Read after it releases the WAL mutex, while the spooler finishes.
+static bool stop_after_empty = false;
+static std::mutex empty_mutex;
+static std::condition_variable empty_cv;
+static bool empty_read = false, release_read = false;
+using WalRecords = std::vector<AuditWal::Record>;
+extern "C" WalRecords __real__ZN9modelgate8AuditWal4ReadEm(AuditWal *, std::size_t);
+extern "C" WalRecords __wrap__ZN9modelgate8AuditWal4ReadEm(AuditWal *wal, std::size_t limit)
+{
+    auto records = __real__ZN9modelgate8AuditWal4ReadEm(wal, limit);
+    if (stop_after_empty && records.empty())
+    {
+        std::unique_lock<std::mutex> g(empty_mutex);
+        if (!empty_read)
+        {
+            empty_read = true;
+            empty_cv.notify_one();
+            assert(empty_cv.wait_for(g, std::chrono::seconds(3), [] { return release_read; }));
+        }
+    }
+    return records;
+}
 extern "C" int __real_mysql_query(MYSQL *, const char *);
 extern "C" int __wrap_mysql_query(MYSQL *db, const char *query)
 {
@@ -43,11 +65,17 @@ int main(int argc, char **argv)
     c.audit_shutdown_ms = 5000;
     const std::string mode = argv[4];
     const bool ledger = mode.rfind("ledger-", 0) == 0;
-    const bool enqueue = mode == "crash" || mode == "ledger-crash" || mode == "ledger-ack-lost";
+    stop_after_empty = mode == "shutdown-drain";
+    const bool enqueue = mode == "crash" || mode == "ledger-crash" || mode == "ledger-ack-lost" || stop_after_empty;
     crash_checkpoint = mode == "crash" || mode == "ledger-crash" || mode == "ledger-replay-crash";
     lose_commit_ack = mode == "ledger-ack-lost";
     c.usage_ledger = ledger;
     Persistence persistence(c);
+    if (stop_after_empty)
+    {
+        std::unique_lock<std::mutex> g(empty_mutex);
+        assert(empty_cv.wait_for(g, std::chrono::seconds(3), [] { return empty_read; }));
+    }
     if (enqueue)
     {
         auto now = UnixMillis();
@@ -75,7 +103,24 @@ int main(int argc, char **argv)
     else
         for (int i = 0; i < 500 && persistence.Stats()["wal_pending_records"].get<int>() > 0; ++i)
             ::usleep(10000);
-    persistence.Stop();
+    if (stop_after_empty)
+    {
+        std::thread shutdown([&] { persistence.Stop(); });
+        const auto timeout = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!persistence.Stats().at("audit_spool_done").get<bool>() && std::chrono::steady_clock::now() < timeout)
+            ::usleep(5000);
+        const auto ready = persistence.Stats();
+        assert(ready["audit_spool_done"] == true && ready["wal_pending_records"] == 1);
+        {
+            std::lock_guard<std::mutex> g(empty_mutex);
+            release_read = true;
+        }
+        empty_cv.notify_one();
+        shutdown.join();
+        assert(persistence.Stats()["audit_write_success_total"] == 1);
+    }
+    else
+        persistence.Stop();
     assert(!crash_checkpoint);
     if (lose_commit_ack)
         assert(commit_ack_lost && persistence.Stats()["audit_write_failed_total"].get<int>() >= 1);

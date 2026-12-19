@@ -6,6 +6,7 @@
 #include <sys/timerfd.h>
 #include "Common/SignalHandler.h"
 #include <stdexcept>
+#include <system_error>
 #include <cstring>
 
 
@@ -28,7 +29,19 @@ EventLoop::EventLoop() : owner_thread_id_ (std::this_thread::get_id())
     }
 
     // 每 100ms 检查接收/响应截止，以及 60 秒空闲上限
-    setTimer(100, [this] { checkIdleConnections(60); });
+    try
+    {
+        setTimer(100, [this] { checkIdleConnections(60); });
+    }
+    catch (...)
+    {
+        // A throwing constructor will not run ~EventLoop().
+        if (timerfd_ >= 0)
+            ::close(timerfd_);
+        ::close(wakeup_fd_);
+        ::close(efd_);
+        throw;
+    }
 }
 
 EventLoop::~EventLoop()
@@ -463,10 +476,7 @@ void EventLoop::setTimer(int interval_ms, std::function<void()> cb)
     //创建timerfd
     timerfd_ = ::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     if (timerfd_ < 0)
-    {
-        LOG_ERROR("timerfd_create failed: " + std::string(strerror(errno)));
-        return;
-    }
+        throw std::system_error(errno, std::generic_category(), "timerfd_create");
 
     // 首次及后续触发均使用 interval_ms
     struct itimerspec its {};
@@ -475,17 +485,14 @@ void EventLoop::setTimer(int interval_ms, std::function<void()> cb)
     its.it_interval = its.it_value;
 
     if (::timerfd_settime(timerfd_, 0, &its, nullptr) < 0)
-    {
-        LOG_ERROR("timerfd_settime failed: " + std::string(strerror(errno)));
-        ::close(timerfd_);
-        timerfd_ = -1;
-        return;
-    }
+        throw std::system_error(errno, std::generic_category(), "timerfd_settime");
 
     // 创建 Channel, 注册读事件
     timerChannel_ = std::make_unique<Channel> (timerfd_);
     timerChannel_->setreadCallBack ([this] { handleTimer(); });
     updateChannel (timerChannel_.get(), EPOLLIN);
+    if (!(timerChannel_->getEvents() & EPOLLIN))
+        throw std::runtime_error("EventLoop timer registration failed");
 
     LOG_INFO("Timer set to " + std::to_string(interval_ms) + "ms interval");
 }

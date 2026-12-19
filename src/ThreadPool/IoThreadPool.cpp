@@ -20,7 +20,13 @@ IoThreadPool::IoThreadPool(int num)
     }
     catch (...)
     {
-        stop();
+        // No work can have been submitted before construction returns. Stop and
+        // join directly: drain callbacks require fully started EventLoop owners.
+        for (auto &loop : loops_)
+            loop->stop();
+        for (auto &thread : threads_)
+            if (thread.joinable())
+                thread.join();
         throw;
     }
 

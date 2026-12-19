@@ -43,9 +43,6 @@ public:
     bool isInLoopThread () const; //判断是否在所属线程
     void assertInLoopThread () const; //断言当前线程是否为所属线程
 
-    // 超时检测,减少一个线程的开销,每次io都记录时间在connection里
-    void setTimer(int interval_ms, std::function<void()> cb);
-
   private:
     int efd_;                             // epoll实例
     std::vector<epoll_event> events_;     // 就绪事件数组
@@ -77,6 +74,7 @@ public:
     std::unique_ptr<Channel> timerChannel_;
     std::function<void()> timerCallback_;
 
+    void setTimer(int interval_ms, std::function<void()> cb);
     void handleTimer();
     void checkIdleConnections(int timeout_sec);
 

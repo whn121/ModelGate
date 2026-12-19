@@ -59,8 +59,9 @@ Persistence::~Persistence()
     DisconnectAudit();
     if (poll_)
         mysql_close(poll_);
-    if (ledger_)
-        mysql_close(ledger_);
+    for (auto &slot : ledger_slots_)
+        if (slot.connection)
+            mysql_close(slot.connection);
 }
 bool Persistence::Connect(MYSQL *&db)
 {
@@ -444,37 +445,67 @@ json Persistence::Query(bool usage, long long from, long long to, int limit, int
 bool Persistence::BeginUsageAttempt(const RequestContext &ctx, const std::string &upstream, int attempt,
                                     long long reserved)
 {
-    const auto start = std::chrono::steady_clock::now();
-    std::unique_lock<std::timed_mutex> lock(ledger_mutex_, std::defer_lock);
-    const auto limit = start + std::chrono::milliseconds(config_.queue_timeout_ms);
-    if (lock.try_lock_until(std::min(limit, ctx.deadline)))
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const auto limit = std::min(start + std::chrono::milliseconds(config_.queue_timeout_ms), ctx.deadline);
+    LedgerSlot *slot = nullptr;
     {
+        std::unique_lock<std::mutex> lock(ledger_mutex_);
+        if (ledger_ready_.wait_until(lock, limit, [&]
+            {
+                const auto free = std::find_if(ledger_slots_.begin(), ledger_slots_.end(),
+                                               [](const auto &entry) { return !entry.busy; });
+                slot = free == ledger_slots_.end() ? nullptr : &*free;
+                return slot != nullptr;
+            }))
+        {
+            slot->busy = true;
+            ++ledger_in_use_;
+        }
+    }
+    const auto acquired = Clock::now();
+    ledger_wait_.Observe(std::chrono::duration<double>(acquired - start).count());
+    const bool expired = !slot || acquired >= limit;
+    if (expired)
+        ++ledger_timeouts_;
+    bool persisted = false;
+    if (slot)
+    {
+        auto db_start = Clock::time_point::max();
         try
         {
-            if (std::chrono::steady_clock::now() < ctx.deadline && ctx.LeaseAlive() && ctx.client_alive())
+            if (!expired && ctx.LeaseAlive() && ctx.client_alive())
             {
-                Execute(ledger_, "INSERT INTO usage_attempts(request_id,attempt_no,agent_id,model,upstream_id,"
-                                 "traffic_class,reserved_tokens,started_at) VALUES(?,?,?,?,?,?,?,?)",
+                db_start = Clock::now();
+                Execute(slot->connection, "INSERT INTO usage_attempts(request_id,attempt_no,agent_id,model,upstream_id,"
+                                          "traffic_class,reserved_tokens,started_at) VALUES(?,?,?,?,?,?,?,?)",
                         {ctx.request_id, std::to_string(attempt), ctx.agent_id, ctx.model, upstream,
                          ctx.batch ? "batch" : "online", std::to_string(reserved), std::to_string(UnixMillis())});
-                ledger_latency_.Observe(
-                    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-                return true;
+                persisted = true;
             }
         }
         catch (...)
         {
-            // No dispatch on an ambiguous INSERT. If the server committed it, it remains pending.
-            if (ledger_)
+            // No retry or dispatch on an ambiguous INSERT. A committed row remains pending.
+            if (slot->connection)
             {
-                mysql_close(ledger_);
-                ledger_ = nullptr;
+                mysql_close(slot->connection);
+                slot->connection = nullptr;
             }
         }
+        if (db_start != Clock::time_point::max())
+            ledger_db_.Observe(std::chrono::duration<double>(Clock::now() - db_start).count());
+        {
+            std::lock_guard<std::mutex> lock(ledger_mutex_);
+            slot->busy = false;
+            --ledger_in_use_;
+        }
+        ledger_ready_.notify_one();
     }
-    ++ledger_failed_;
-    ledger_latency_.Observe(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-    return false;
+    if (!persisted)
+        ++ledger_failed_;
+    ledger_latency_.Observe(std::chrono::duration<double>(Clock::now() - start).count());
+    return persisted;
 }
 json Persistence::UsageSummary(const std::string &upstream, long long from, long long to)
 {
@@ -526,7 +557,7 @@ void Persistence::Enqueue(json record)
     queue_.push_back(std::move(record));
     ++enqueued_;
     queue_peak_ = std::max(queue_peak_, queue_.size());
-    cv_.notify_one();
+    audit_ready_.notify_one();
 }
 void Persistence::WriteBatch(const std::vector<json> &batch)
 {
@@ -631,9 +662,9 @@ void Persistence::Spool()
         std::vector<json> batch;
         {
             std::unique_lock<std::mutex> g(queue_mutex_);
-            cv_.wait(g, [this] { return stopped_ || !queue_.empty(); });
+            audit_ready_.wait(g, [this] { return stopped_ || !queue_.empty(); });
             if (!stopped_)
-                cv_.wait_for(
+                audit_ready_.wait_for(
                     g, std::chrono::milliseconds(config_.wal.sync_ms),
                     [this] { return stopped_ || queue_.size() >= static_cast<size_t>(config_.audit_batch); });
             if (stopped_ && (queue_.empty() || std::chrono::steady_clock::now() >= stop_deadline_))
@@ -642,7 +673,7 @@ void Persistence::Spool()
                 shutdown_dropped_ += queue_.size();
                 queue_.clear();
                 spool_done_ = true;
-                cv_.notify_all();
+                wal_ready_.notify_one();
                 break;
             }
             while (!queue_.empty() && batch.size() < static_cast<size_t>(config_.audit_batch))
@@ -651,12 +682,22 @@ void Persistence::Spool()
                 queue_.pop_front();
             }
         }
-        if (!batch.empty() && !wal_->Append(batch))
+        if (!batch.empty())
         {
-            dropped_ += batch.size();
-            wal_dropped_ += batch.size();
+            if (wal_->Append(batch))
+            {
+                {
+                    std::lock_guard<std::mutex> g(queue_mutex_);
+                    ++wal_generation_;
+                }
+                wal_ready_.notify_one();
+            }
+            else
+            {
+                dropped_ += batch.size();
+                wal_dropped_ += batch.size();
+            }
         }
-        cv_.notify_all();
     }
 }
 void Persistence::Writer()
@@ -665,20 +706,29 @@ void Persistence::Writer()
     {
         for (;;)
         {
+            std::uint64_t generation;
+            bool finished;
             {
                 std::lock_guard<std::mutex> g(queue_mutex_);
                 if (stopped_ && std::chrono::steady_clock::now() >= stop_deadline_)
                     break;
+                generation = wal_generation_;
+                finished = spool_done_;
             }
             try
             {
                 auto records = wal_->Read(config_.audit_batch);
                 if (records.empty())
                 {
-                    std::unique_lock<std::mutex> g(queue_mutex_);
-                    if (stopped_ && spool_done_)
+                    // Exit only if this empty read began after the final append.
+                    if (finished)
                         break;
-                    cv_.wait_for(g, std::chrono::milliseconds(20));
+                    std::unique_lock<std::mutex> g(queue_mutex_);
+                    const auto ready = [&] { return spool_done_ || wal_generation_ != generation; };
+                    if (stopped_)
+                        wal_ready_.wait_until(g, stop_deadline_, ready);
+                    else
+                        wal_ready_.wait(g, [&] { return stopped_ || ready(); });
                     continue;
                 }
                 std::vector<json> batch;
@@ -693,7 +743,10 @@ void Persistence::Writer()
                 ++failed_;
                 DisconnectAudit();
                 std::unique_lock<std::mutex> g(queue_mutex_);
-                cv_.wait_for(g, std::chrono::milliseconds(200));
+                const auto retry_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+                const bool stopping = stopped_;
+                wal_ready_.wait_until(g, stopping ? std::min(stop_deadline_, retry_at) : retry_at,
+                                      [&] { return !stopping && stopped_; });
             }
         }
         return;
@@ -703,9 +756,9 @@ void Persistence::Writer()
         std::vector<json> batch;
         {
             std::unique_lock<std::mutex> g(queue_mutex_);
-            cv_.wait(g, [this] { return stopped_ || !queue_.empty(); });
+            audit_ready_.wait(g, [this] { return stopped_ || !queue_.empty(); });
             if (!stopped_)
-                cv_.wait_for(
+                audit_ready_.wait_for(
                     g, std::chrono::milliseconds(5), [this]
                     { return stopped_ || queue_.size() >= static_cast<std::size_t>(config_.audit_batch); });
             if (stopped_ && (queue_.empty() || std::chrono::steady_clock::now() >= stop_deadline_))
@@ -742,7 +795,7 @@ void Persistence::Writer()
             std::unique_lock<std::mutex> g(queue_mutex_);
             if (stopped_ && std::chrono::steady_clock::now() >= stop_deadline_)
                 break;
-            cv_.wait_for(g, std::chrono::milliseconds(100 * (attempt + 1)));
+            audit_ready_.wait_for(g, std::chrono::milliseconds(100 * (attempt + 1)));
         }
         if (!success)
         {
@@ -761,7 +814,8 @@ void Persistence::Stop()
         stopped_ = true;
         stop_deadline_ =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(config_.audit_shutdown_ms);
-        cv_.notify_all();
+        audit_ready_.notify_all();
+        wal_ready_.notify_one();
     }
     if (spooler_.joinable())
         spooler_.join();
@@ -799,6 +853,7 @@ json Persistence::Stats() const
     j["audit_dropped_total"] = dropped_.load();
     j["mysql_connection_errors_total"] = errors_.load();
     j["wal_enabled"] = config_.wal.enabled;
+    j["audit_spool_done"] = spool_done_;
     return j;
 }
 } // namespace modelgate

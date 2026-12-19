@@ -132,7 +132,8 @@ target_compile_options(test_redis_pool PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG
 
 add_executable(test_wal_commit_crash tests/test_wal_commit_crash.cpp)
 target_link_libraries(test_wal_commit_crash PRIVATE modelgate_core)
-target_link_options(test_wal_commit_crash PRIVATE -Wl,--wrap=rename -Wl,--wrap=mysql_query)
+target_link_options(test_wal_commit_crash PRIVATE -Wl,--wrap=rename -Wl,--wrap=mysql_query
+    -Wl,--wrap=_ZN9modelgate8AuditWal4ReadEm)
 target_compile_options(test_wal_commit_crash PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -190,9 +191,12 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     add_executable(test_startup_failure tests/test_startup_failure.cpp)
     target_link_libraries(test_startup_failure PRIVATE modelgate_core)
     target_link_options(test_startup_failure PRIVATE
-        -Wl,--wrap=_ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE)
+        -Wl,--wrap=_ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE
+        -Wl,--wrap=_ZN9EventLoop4loopEv -Wl,--wrap=_ZN9EventLoop4stopEv
+        -Wl,--wrap=_ZN9EventLoop23drainClosingConnectionsEv
+        -Wl,--wrap=timerfd_create -Wl,--wrap=timerfd_settime -Wl,--wrap=epoll_ctl)
     target_compile_options(test_startup_failure PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
-    foreach(component io persistence work)
+    foreach(component io persistence work timer_create timer_arm timer_register)
         add_test(NAME startup_failure_${component} COMMAND test_startup_failure ${component})
         set_tests_properties(startup_failure_${component} PROPERTIES TIMEOUT 10)
     endforeach()

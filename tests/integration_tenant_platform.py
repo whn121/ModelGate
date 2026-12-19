@@ -262,6 +262,54 @@ def ledger(proc, up, svc):
     proc.stop(gate)
 
 
+def intent_isolation(proc, up, svc):
+    cfg = configure(up, svc['redis'], 'intent-isolation', isolated=True)
+    cfg['mysql'] = {**svc['mysql_config'], 'timeout_seconds': 5}
+    cfg['audit'] = {'usage_ledger': True}
+    sql = lambda query: svc['sql']('USE modelgate; ' + query)
+    gate, target = gateway(proc, cfg, 'intent-isolation')
+    lock = 'modelgate-test-hold-batch-intent'
+    holder = proc.start(['mysql', '--no-defaults', '--protocol=SOCKET', '-uroot',
+                         '-S', cfg['mysql']['socket'], '-e', f"SELECT GET_LOCK('{lock}',0); DO SLEEP(15)"],
+                        'intent-lock-holder')
+    try:
+        eventually(lambda: sql(f"SELECT IS_USED_LOCK('{lock}')").isdigit())
+        holder_id = int(sql(f"SELECT IS_USED_LOCK('{lock}')"))
+        sql("\nDELIMITER //\nCREATE TRIGGER hold_batch_intent BEFORE INSERT ON usage_attempts FOR EACH ROW "
+            f"BEGIN IF NEW.traffic_class='batch' THEN DO GET_LOCK('{lock}', 10); "
+            f"DO RELEASE_LOCK('{lock}'); END IF; END//\nDELIMITER ;\n")
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            before = metric(target, 'upstream_requests_total')
+            slow = executor.submit(call, target, body=chat(), key=BATCH, timeout=8)
+            try:
+                # Confirm the first INSERT is blocked in MySQL, not just waiting at the gateway.
+                blocked = "SELECT COUNT(*) FROM information_schema.processlist WHERE STATE LIKE '%user lock%'"
+                eventually(lambda: sql(blocked) == '1')
+                assert metric(target, 'usage_intent_pool_in_use') == 1
+                fast = call(target, body=chat(stream=True), timeout=3)
+                assert fast[0] == 200 and fast[2].endswith(DONE), fast
+                assert not slow.done() and sql(f"SELECT IS_USED_LOCK('{lock}')") == str(holder_id)
+                assert metric(target, 'upstream_requests_total') == before + 1
+            finally:
+                sql(f'KILL CONNECTION {holder_id}')
+            done = slow.result(timeout=5)
+            assert done[0] == 200, done
+        assert metric(target, 'usage_intent_pool_in_use') == 0
+        assert metric(target, 'usage_intent_pool_wait_seconds_count') == 2
+        assert metric(target, 'usage_intent_db_seconds_count') == 2
+        assert metric(target, 'usage_intent_pool_timeouts_total') == 0
+        ids = [result[1]['X-Request-Id'] for result in (fast, done)]
+        assert ids[0] != ids[1]
+        for rid in ids:
+            eventually(lambda: sql(f"SELECT meter_state FROM usage_attempts WHERE request_id='{rid}'") == 'confirmed')
+        print(json.dumps({'case': 'independent-usage-intent', 'stream_completed_before_batch_unblocked': True,
+                          'confirmed_attempts': 2}), flush=True)
+    finally:
+        proc.stop(holder)
+        sql('DROP TRIGGER IF EXISTS hold_batch_intent')
+        proc.stop(gate)
+
+
 def replay(proc, svc):
     sql = lambda query: svc['sql']('USE modelgate; ' + query)
     request = 'c' * 48
@@ -293,6 +341,13 @@ def replay(proc, svc):
     print(json.dumps({'case': 'commit-client-error-after-commit', 'confirmed_rows': 1, 'tokens': 7,
                       'injection': 'mysql_query wrapper, not packet loss'}), flush=True)
 
+    request = 'e' * 48
+    subprocess.run([BIN.with_name('test_wal_commit_crash'), svc['mysql_config']['socket'],
+                    proc.directory / 'shutdown-drain-wal', request, 'shutdown-drain'], check=True, timeout=12)
+    assert sql(f"SELECT COUNT(*) FROM request_audits WHERE request_id='{request}'") == '1'
+    assert sql(f"SELECT COUNT(*) FROM usage_records WHERE request_id='{request}'") == '1'
+    print(json.dumps({'case': 'shutdown-drains-last-wal-batch', 'exact_audit_rows': 1}), flush=True)
+
 
 def main():
     with upstream() as up, TemporaryDirectory(prefix='mg-tenant-') as tmp, Processes(tmp) as proc:
@@ -301,6 +356,7 @@ def main():
                 isolation(proc, up, svc['redis'], isolated)
             ledger(proc, up, svc)
             replay(proc, svc)
+            intent_isolation(proc, up, svc)
 
 
 if __name__ == '__main__':

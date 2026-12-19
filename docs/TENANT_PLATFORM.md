@@ -66,6 +66,10 @@ python3 scripts/reconcile_usage.py summary.json --upstream up-a \
 
 `0` 为汇总相符，`1` 为汇总不符，`2` 表示未决、无观测或无效输入。即使差额为 0，只要有待确认或未知尝试，也不报匹配。只有在独占上游账户、时间归属一致、没有跨窗口延迟结算等条件下，汇总差额才有诊断意义；它不是账单、逐笔财务对账或正好一次的上游执行保证。
 
+意图写入使用每个网关进程内最多 4 条按需建立的 MySQL 连接。连接池锁只保护连接借还，不跨 SQL 执行；必须等意图写入确认后才派发上游，写入结果不明时不自动重试。独立连接减少单条慢写入对其他请求的阻塞，但不隔离整个数据库或存储层故障；连接耗尽仍按现有排队超时拒绝。
+
+排查写入延迟时，可分别看 `modelgate_usage_intent_pool_wait_seconds`（借连接等待）、`modelgate_usage_intent_db_seconds`（客户端连接及执行路径，不能当作刷盘时间）、`modelgate_usage_intent_pool_in_use` 和 `modelgate_usage_intent_pool_timeouts_total`。WAL 写入与数据库回放分别唤醒；正常关停时，回放线程在写入线程结束后再次读空 WAL 才退出；关停预算在批次之间检查，未回放的持久记录由重启继续处理。
+
 ## 3. 复现
 
 ```bash
