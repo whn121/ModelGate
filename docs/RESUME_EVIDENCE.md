@@ -1,7 +1,13 @@
 # Resume evidence
 
-Generated 2026-12-18 for the resume claims. This page is intentionally small and
-records only evidence that can be reproduced locally.
+Repository entry points for the resume claims. Each result names the test or
+run conditions and separates functional regression from performance evidence.
+
+## C++ / AI: mixed-traffic tail latency and ledger consistency
+
+- Local WSL Release, Mock upstream, 125 offered RPS for 180 seconds per version (3 JSON : 1 SSE). Each version completed 22,500 / 22,500 requests, including 5,625 / 5,625 complete SSE streams.
+- SSE time to first content P99: **45.634 → 27.569 ms** (`e6e1c74` → `50fefad`). Worst 4-second window P99: **93.559 → 60.525 ms**. MySQL durability settings stayed the same; audit, usage and attempt rows matched by request ID after each normal shutdown and restart.
+- [Run conditions, SSE samples and calculation](benchmarks/mixed-125rps-2026-12-19.md). One paired Mock run; the result is not capacity, real-model latency or a connection-pool-only speedup.
 
 ## C++: keep-alive / half-close
 
@@ -40,7 +46,7 @@ not a production network test.
   the gateway returns `503 NO_HEALTHY_UPSTREAM`; restarting the second process
   restores `200`.
 - Boundary: local CPU-only llama.cpp (Qwen2.5-0.5B) on loopback, not production
-  capacity and not part of the default 32 CTest regression.
+  capacity and not part of the default Release CTest suite.
 
 ## AI: cross-replica TPM admission
 
@@ -78,10 +84,10 @@ prove token consumption or production capacity. The request carries a declared
 
 ## Local regression boundary
 
-- `WSL Release 本地回归 32/32` is the local CTest count and does **not** include the
-  optional `real_model` tests.
-- The real dual-llama.cpp check is a separate local acceptance run, not part of
-  the 32 CTest count.
+- Default WSL Release CTest: **35/35** for `50fefad`. The earlier 32/32 refers to
+  the previous default suite, not the new run. Neither count includes optional
+  `real_model` tests or Sanitizer runs.
+- The real dual-llama.cpp check is a separate local functional acceptance run.
 - The TPM experiment and the concurrency-isolation experiment are separate:
   one limits declared Token budgets, the other limits in-flight concurrency.
 - The CPU busy-poll comparison is in `docs/BENCHMARK.md` section 4: local 12s,
