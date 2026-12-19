@@ -65,6 +65,10 @@ released; both requests end `confirmed`. It covers the intent-write path, not a
 whole-database or storage outage. Pool exhaustion still follows the normal
 queue timeout path.
 
+The pre-fix single-connection baseline is `e6e1c74`; in the local fault contrast
+the old online SSE returned `503` while the batch intent held the single
+connection. The committed regression above asserts the fixed path.
+
 ## AI: real-model failover
 
 - Source and recorded acceptance: `docs/REAL_MODEL_ACCEPTANCE.md`
