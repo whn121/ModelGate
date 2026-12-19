@@ -1,6 +1,6 @@
 """Two gateway processes: sustained upstream slots, Redis isolation, and ledger crash semantics."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import hashlib
 from http.client import HTTPConnection
@@ -14,7 +14,7 @@ import time
 
 from integration_stream_async import DONE, Upstream, metric
 from integration_stream_async_shared import close, error
-from support import ADMIN, BIN, KEY, ROOT, Processes, call, chat, config, eventually, port, services
+from support import ADMIN, BIN, KEY, ROOT, Processes, abort_http, call, chat, config, eventually, port, services
 
 BATCH = 'test-only-batch-' + 'c' * 32
 METER = 'test-only-meter-' + 'd' * 32
@@ -322,14 +322,19 @@ def intent_isolation(proc, up, svc):
         proc.stop(gate)
 
 
-def intent_pool_exhaustion(proc, up, svc):
-    # Leave online worker and admission capacity free; only the ledger pool is saturated.
-    cfg = configure(up, svc['redis'], 'intent-full', isolated=True)
+def four_slot_config(up, svc, name):
+    cfg = configure(up, svc['redis'], name, isolated=True)
     cfg['listen'].update(batch_threads=4, batch_admission_limit=4, stream_admission_limit=6,
                          max_concurrency=6, queue_timeout_ms=350)
     cfg['traffic']['batch_concurrency'] = 4
     cfg['mysql'] = {**svc['mysql_config'], 'timeout_seconds': 5}
     cfg['audit'] = {'usage_ledger': True}
+    return cfg
+
+
+def intent_pool_exhaustion(proc, up, svc):
+    # Leave online worker and admission capacity free; only the ledger pool is saturated.
+    cfg = four_slot_config(up, svc, 'intent-full')
     sql = lambda query: svc['sql']('USE modelgate; ' + query)
     gate, target = gateway(proc, cfg, 'intent-full')
     try:
@@ -361,6 +366,99 @@ def intent_pool_exhaustion(proc, up, svc):
         assert sql(f"SELECT COUNT(*) FROM usage_attempts WHERE request_id='{rejected}'") == '0'
         print(json.dumps({'case': 'intent-pool-exhaustion', 'rejected_before_dispatch': 1,
                           'confirmed_attempts': 5, 'recovered': True}), flush=True)
+    finally:
+        proc.stop(gate)
+
+
+def check_intent_response(client, status, stream):
+    with client.getresponse() as response:
+        data = response.read()
+        assert response.status == status, (response.status, data)
+        if status == 504:
+            assert json.loads(data)['error']['code'] == 'UPSTREAM_TIMEOUT', data
+        elif stream:
+            assert data == STREAM, data
+        else:
+            assert json.loads(data)['usage'] == USAGE, data
+        return response.getheader('X-Request-Id')
+
+
+def check_intent_settlement(sql, expected):
+    # RST has no response ID. Match by unique reservation, then join all three tables by ID.
+    rows = sql("SELECT a.request_id,a.reserved_tokens,a.attempt_no,a.meter_state,a.http_status,a.total_tokens,"
+               "r.http_status,r.state,r.record->>'$.stream',u.usage_source,u.total_tokens "
+               "FROM usage_attempts a LEFT JOIN request_audits r USING(request_id) "
+               "LEFT JOIN usage_records u USING(request_id) "
+               "WHERE a.reserved_tokens BETWEEN 101 AND 108 ORDER BY a.reserved_tokens").splitlines()
+    assert len(rows) == len({row.split('\t')[0] for row in rows}) == len(expected) == 8, rows
+    for row, (budget, stream, status, response_id) in zip(rows, expected):
+        rid, fields = row.split('\t', 1)
+        if status != 499:
+            assert rid == response_id, row
+        attempt = 'confirmed\t200\t3' if status == 200 else 'not_sent\t0\tNULL'
+        usage = 'upstream\t3' if status == 200 else 'unavailable\tNULL'
+        state = {504: 'TIMEOUT', 499: 'CANCELLED', 200: 'COMPLETED'}[status]
+        wanted = f'{budget}\t1\t{attempt}\t{status}\t{state}\t{json.dumps(stream)}\t{usage}'
+        assert fields == wanted, (row, wanted)
+
+
+def intent_after_insert(proc, up, svc):
+    # Unlike a pool or DB timeout, the INSERT succeeds but dispatch is no longer safe.
+    cfg = four_slot_config(up, svc, 'intent-late')
+    cfg['listen'].update(io_threads=1, work_threads=4, queue_timeout_ms=2000)
+    cfg['traffic']['request_timeout_ms'] = 1000
+    cfg['redis']['lease_ms'] = 6000
+    sql = lambda query: svc['sql']('USE modelgate; ' + query)
+    gate, target = gateway(proc, cfg, 'intent-late')
+    stats = lambda: json.loads(call(target, '/admin/status', 'GET', key=ADMIN)[2])
+    Fixture.intent_probe_received.clear()
+    expected = []
+    try:
+        # Each pair is JSON + async SSE. Refill all four slots in the same process.
+        for base, statuses in ((101, (504, 504, 504, 504)), (105, (499, 499, 200, 200))):
+            with ExitStack() as stack, block_batch_inserts(proc, svc) as (_, holder_id):
+                clients = []
+                try:
+                    for i, status in enumerate(statuses):
+                        client = HTTPConnection('127.0.0.1', target, timeout=6)
+                        stack.callback(client.close)
+                        budget, stream = base + i, bool(i % 2)
+                        clients.append((client, budget, stream, status))
+                        body = chat(stream=stream, modelgate_token_budget=budget,
+                                    test_case='live' if status == 200 else 'intent-probe')
+                        client.request('POST', '/v1/chat/completions', json.dumps(body),
+                                       {'Authorization': 'Bearer ' + BATCH})
+                    blocked = "SELECT COUNT(*) FROM information_schema.processlist WHERE STATE LIKE '%user lock%'"
+                    eventually(lambda: sql(blocked) == '4', 3)
+                    assert metric(target, 'usage_intent_pool_in_use') == 4
+                    if 504 in statuses:
+                        # Start the deadline interval only after all INSERTs are known to be in progress.
+                        time.sleep(cfg['traffic']['request_timeout_ms'] / 1000)
+                    else:
+                        for client, _, _, status in clients:
+                            if status == 499:
+                                abort_http(client)
+                    # Round-trip through the single IO loop after the resets, still under lock.
+                    assert metric(target, 'upstream_requests_total') == 0
+                    assert sql(blocked) == '4'
+                finally:
+                    sql(f'KILL CONNECTION {holder_id}')
+                for client, budget, stream, status in clients:
+                    rid = None if status == 499 else check_intent_response(client, status, stream)
+                    expected.append((budget, stream, status, rid))
+            eventually(lambda: metric(target, 'batch_admission_inflight') == 0)
+            assert metric(target, 'stream_admission_inflight') == metric(target, 'usage_intent_pool_in_use') == 0
+            assert metric(target, 'upstream_requests_total') == statuses.count(200)
+            assert not Fixture.intent_probe_received.is_set()
+            traffic = stats()['traffic']
+            assert traffic['active_leases'] == 0, traffic
+            assert traffic['lease_release_failed_total'] == traffic['lease_release_missing_total'] == 0, traffic
+        assert metric(target, 'usage_intent_pool_timeouts_total') == metric(target, 'usage_intent_failed_total') == 0
+        assert metric(target, 'usage_intent_db_seconds_count') == 8
+        eventually(lambda: stats()['persistence']['audit_write_success_total'] == 8)
+        check_intent_settlement(sql, expected)
+        print(json.dumps({'case': 'intent-after-insert', 'timed_out': 4, 'cancelled': 2,
+                          'not_sent': 6, 'confirmed': 2}), flush=True)
     finally:
         proc.stop(gate)
 
@@ -413,6 +511,7 @@ def main():
             replay(proc, svc)
             intent_isolation(proc, up, svc)
             intent_pool_exhaustion(proc, up, svc)
+            intent_after_insert(proc, up, svc)
 
 
 if __name__ == '__main__':

@@ -55,6 +55,24 @@ ctest --test-dir build/local-main-release -R 'integration_(round2|final)' -V
 
 quota_regression 的时钟通过链接器 wrapper 注入，应用没有测试时钟开关。integration_governance 显式配置 rpm_burst=1000 以保留原始高并发断言；默认 burst=1 的连续限速由 quota_regression 和 integration_final 覆盖。
 
+### 意图写入成功后，请求已经失效
+
+全量构建后运行 `ctest --test-dir build/local-main-release -R '^integration_tenant_platform$' -V`。查看 [intent-after-insert](../tests/integration_tenant_platform.py)：在同一网关进程中用临时 MySQL 触发器两次阻塞四个槽，均由 `processlist` 确认。第一轮让四个请求超过截止时间再解锁；第二轮在锁内对一条 JSON 和一条异步 SSE 连接发送 TCP RST，另两条正常完成。
+
+预期 4 次 `504` 和 2 次取消（审计 `499`，不是客户端响应）都未派发，尝试为 `not_sent`、用量为 `NULL`；仅另外 2 次为 `confirmed`。测试检查 Mock、网关指标、租约回收和按请求 ID 关联的三张表。与数据库读超时后提交结果不明的 `pending` 不同，本例要求八次 INSERT 均成功；不验证 SQL 能被及时中断。
+
+负对照：以下命令仅对本次临时库篡改结算结果，**应在 `check_intent_settlement` 断言失败**，实际 `unknown`、预期 `not_sent`。从仓库根目录以非 root 用户运行，不启用 Python `-O`。
+
+```bash
+PYTHONPATH=tests python3 -B - <<'PY'
+import integration_tenant_platform as t
+with t.upstream() as up, t.TemporaryDirectory() as tmp, t.Processes(tmp) as proc, t.services(proc) as svc:
+    svc['sql']("USE modelgate; CREATE TRIGGER corrupt_settlement BEFORE UPDATE ON usage_attempts "
+               "FOR EACH ROW SET NEW.meter_state = IF(NEW.meter_state='not_sent', 'unknown', NEW.meter_state)")
+    t.intent_after_insert(proc, up, svc)
+PY
+```
+
 ## Sanitizer
 
 ```bash
