@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from threading import Barrier
 import time
 from support import *
 
@@ -44,6 +45,20 @@ def main():
                 s, result = admin('config', 'PUT', body)
                 assert s == 200, result
                 eventually(lambda: admin('status', target=p2)[1]['version'] == version)
+
+            # Separate replicas must serialize saves in MySQL, not just under the local admin mutex.
+            ready = Barrier(2)
+
+            def save_once(target):
+                ready.wait(timeout=5)
+                return call(target, '/admin/config', 'PUT', {}, ADMIN, {'If-Match': str(version)})[0]
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                statuses = sorted(pool.map(save_once, (p1, p2)))
+            assert statuses == [200, 409], statuses
+            version += 1
+            for target in (p1, p2):
+                eventually(lambda: admin('status', target=target)[1]['version'] == version)
 
             assert call(p1, body=chat())[0] == 200
             for bad in ('bad', ''):
