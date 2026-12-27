@@ -35,8 +35,8 @@ class Witness(Upstream):
             self.release_crash.wait(8)
         if case == 'sse':
             self.release_sse.wait(8)
-        if case == 'http':
-            self.send_response(500)
+        if case in ('http', 'throttled'):
+            self.send_response(500 if case == 'http' else 429)
             self.send_header('Content-Length', '0')
             self.end_headers()
             return
@@ -186,8 +186,8 @@ def run(proc, db, up):
     result = post(q, 'race', agent=BATCH)
     assert result[0] == 200 and result[1]['X-Request-Id'] != rid
     evidence(result[1]['X-Request-Id'], 'race')
-    assert sql("SELECT COUNT(DISTINCT agent_id) FROM client_request_claims WHERE "
-               "retain_until > UTC_TIMESTAMP() + INTERVAL 47 HOUR") == '2'
+    eventually(lambda: sql("SELECT COUNT(DISTINCT agent_id) FROM client_request_claims WHERE "
+                           "retain_until > UTC_TIMESTAMP() + INTERVAL 47 HOUR") == '2')
     stream = dict(body, test_case='sse', stream=True)
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(post, p, 's'*128, stream)

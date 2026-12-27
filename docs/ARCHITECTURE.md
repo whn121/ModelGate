@@ -47,7 +47,11 @@ work、control、stream 是 `WorkThreadPool` 的三个独立实例；`IoThreadPo
 
 `Acceptor::handleAccept → IoThreadPool::submit → Connection::read/drainFrames → HttpProtocol::parse → Task → WorkThreadPool → main.cpp handler → ModelGateService::Process → Authenticate/ACL/token policy → TrafficController::Acquire → Execute → UpstreamRegistry::Pick → UpstreamClient::Complete/Stream → Sink → Connection::sendRaw → runInLoop → Connection::enqueueEncoded → EPOLLOUT/send`。
 
-普通 POST 带 [Idempotency-Key](API.md#普通-post-幂等与状态查询可选) 时，work pool 在鉴权、校验之后，进入 DispatchQueue 或 Admit 之前执行 `Persistence::ClaimClientRequest`（独立 MySQL 连接）。只有新认领提交成功才能继续，且只派发一次；重复请求查询原 ID 的审计状态，不再进入配额、派发和结算路径。启动只读取控制配置，不验证 [005](../migrations/005_client_request_claims.sql) 表；缺表时带键请求返回 503，无键不依赖该表。这与任务关联 v1 在准入后提交 `task_claims` 的事务不同，两种协议不能混用。
+普通 POST 带 [Idempotency-Key](API.md#普通-post-幂等与状态查询可选) 时，work pool 在鉴权、校验之后，进入 DispatchQueue 或 Admit 之前执行 `Persistence::ClaimClientRequest`（独立 MySQL 连接）。[006](../migrations/006_client_claim_lifecycle.sql) 中，新认领为 `owned`；绑定不删除，只有 `retryable` 可按作用域、指纹、原 `request_id` 条件轮换。每代使用新的随机 192 位请求 ID，唯一索引和状态条件隔离迟到收尾。INSERT 或单行轮换提交确认后才可准入，不因超时接管。启动不检查迁移；缺表或缺列时带键请求返回 503，无键不依赖该表。这与任务关联 v1 在准入后提交 `task_claims` 的事务不同，两种协议不能混用。
+
+- 认领后的入队前超时、调度拒绝/排队过期、批处理或流式许可拒绝均在额度之前。`Acquire` 入口先撤销可重试证明（运行异常也可能触发队列过期回调）。仅预算/调用前截止、Redis 借池明确耗尽、本地扣减循环前或 Lua 写入循环前的 RPM、TPM、并发及批配额拒绝可恢复证明；Redis 必须精确返回 `[对应字符串, 整数 0]`。`Finalize` 一次性收尾，且无租约、无尝试时才按持有者将 `owned` 改为 `retryable`。
+- 配额状态故障、重复租约、Redis 命令超时/断连/异常回包不构成证明。准入成功后，工作池满、无可用上游、意图写入失败、未发送、上游错误或超时都不再放行。MySQL 异常关闭连接，后续请求以主库唯一约束和当前状态为准；CAS 落败只读胜者，不自动竞争下一代。
+- 只有正常成功、用量可知且额度结算确认，才随审计写入结案证据。审计/用量提交后再次核对成功审计、非空用量和可选账本确认，再按原 ID 将 `owned` 改为 `completed`；不延长旧截止时间。确认失败或缺失宁可不回收，不阻塞 WAL 检查点。API 的 `COMPLETED` 是审计成功，不等同于可回收。
 
 SSE 默认在 work pool 校验并准入，随后投到 stream pool 的 Execute。可选调度在校验后、配额前接管；启用异步 SSE 且提供非阻塞输出回调时改走 StartAsyncStream。Handle 是复用 Process 的同步嵌入入口。
 

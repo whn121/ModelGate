@@ -48,7 +48,7 @@ ACL 示例只包含 Redis 可解析的规则行；Redis 7 的 ACL 文件不接�
 
 ## MySQL
 
-创建数据库和应用用户后，设置 `MIGRATION_USER` 为有迁移权限的用户。新库按序执行，旧卷同时核对 `schema_migrations` 和实际表结构、索引后只补缺失版本；不要把健康检查成功当作已应用 004/005 的证明：
+创建数据库和应用用户后，设置 `MIGRATION_USER` 为有迁移权限的用户。新库按序执行，旧卷同时核对 `schema_migrations` 和实际表结构、索引后只补缺失版本；不要把健康检查成功当作已应用 004/005/006 的证明：
 
 ```bash
 mysql -u "$MIGRATION_USER" -p modelgate < migrations/001_modelgate.sql
@@ -56,8 +56,9 @@ mysql -u "$MIGRATION_USER" -p modelgate < migrations/002_config_sync_precision.s
 # 使用量账本需 003；任务关联 v1 还需 004
 mysql -u "$MIGRATION_USER" -p modelgate < migrations/003_usage_attempts.sql
 mysql -u "$MIGRATION_USER" -p modelgate < migrations/004_task_claims.sql
-# 普通 POST 幂等键需 005（独立于任务声明）
+# 普通 POST 幂等键需 005、006（独立于任务声明）
 mysql -u "$MIGRATION_USER" -p modelgate < migrations/005_client_request_claims.sql
+mysql -u "$MIGRATION_USER" -p modelgate < migrations/006_client_claim_lifecycle.sql
 ```
 
 迁移不包含 DROP，也不会在请求路径自动执行。启用 `mysql.enabled` 并配置连接信息；启动需能读取 `control_state`，不会逐表检查。DDL 可逐条提交，001 在建完全部表之前已登记版本。若中断，先核对已建对象与脚本一致，再重跑未完成脚本并复核；`IF NOT EXISTS` 不能修复错误结构。
@@ -66,22 +67,24 @@ MySQL 客户端目前没有 TLS 参数，远程连接应走受信专网或安全
 
 ### 配置投影停写
 
-- 本次只换应用，不新增迁移或回填。按 001–005 初始化仍有 **12 张物理表**：7 张应用表（含可选功能）、`schema_migrations` 和 4 张旧投影。新版不再读写 `agents`、`agent_api_keys`、`models`、`upstreams`，新库这四表为空，旧库原行保留但可能过时。全局 Key ID 与摘要唯一由配置校验保证，不靠投影表的唯一键。禁止直接写权威 JSON。
+- 投影停写本身不新增迁移或回填。按 001–006 初始化仍有 **12 张物理表**：7 张应用表（含可选功能）、`schema_migrations` 和 4 张旧投影。新版不再读写 `agents`、`agent_api_keys`、`models`、`upstreams`，新库这四表为空，旧库原行保留但可能过时。全局 Key ID 与摘要唯一由配置校验保证，不靠投影表的唯一键。禁止直接写权威 JSON。
 - 切换前备份并验证恢复；查清报表、巡检、触发器、外部 SQL 和授权依赖，改用脱敏管理 API 或受控快照查询。未确认则不要切换。冻结管理写，排空请求并保留各实例 WAL，统一升级；复核各节点版本、鉴权、审计/用量及声明后再开放。不能混用新旧配置写入方：旧版仍写投影，新版不会同步。
 - 回退到支持 005 的原版前同样冻结写入，确认旧表及权限齐备；先核对当前快照兼容，再通过原控制面保存有效完整配置生成新版本并逐项核验投影。不要把脱敏响应当配置写回，不要回退业务库或删除声明。归档、物理删除是独立变更，不在常规升级内；依赖与回退窗口未关闭时保留原表，缺表会使旧版保存失败。
 
 ### 客户端幂等
 
-[Idempotency-Key 协议](API.md#普通-post-幂等与状态查询可选)要求 `auth.enabled`、`mysql.enabled` 和 [005](../migrations/005_client_request_claims.sql)。新 Compose 卷自动加载，旧卷手动迁移。应用对 `client_request_claims` 只需 SELECT、INSERT，对 `request_audits` 需 SELECT；不要为清理增加应用权限。无键请求不访问新表。建议启用 `audit.usage_ledger` 和每实例独立 WAL 便于对账，二者都不能替代认领。
+[Idempotency-Key 协议](API.md#普通-post-幂等与状态查询可选)要求 `auth.enabled`、`mysql.enabled` 和 [005](../migrations/005_client_request_claims.sql)、[006](../migrations/006_client_claim_lifecycle.sql)。当前 Compose 清单只挂载到 005；无论新旧卷，先核对并手动补齐 006。先停带键流量、排空并备份；在 MySQL 8/InnoDB 由迁移用户串行执行 006，预留建索引空间和元数据锁窗口。一次原子 ALTER 增加两列及 `(claim_state,retain_until)` 索引，版本登记中断可原样重跑；结构冲突先核查，不强行记版本。005 旧行及旧程序插入行默认为 `legacy`，不反推其是否扣款，不重开、不自动清理。
+
+应用对 `client_request_claims` 需 SELECT、INSERT、UPDATE；只有启用清理的实例还需该表 DELETE。另需正常审计写权限和 `request_audits`、`usage_records`、`usage_attempts` 的 SELECT（含未开账本时的结案校验）。不要授予审计或账本 DELETE。无键请求不访问新表。建议启用 `audit.usage_ledger` 和每实例独立 WAL 便于对账，二者都不能替代认领。
 
 先升级全部副本和代理，再开放带键流量；旧版本可能忽略该头，不能混跑或回滚后继续接收重发。代理应保留单值头、拒绝歧义并关闭自动重放。所有副本必须使用同一可靠、唯一可写的 InnoDB 数据库，同一鉴权域且不得回收 Agent ID。不要切到丢提交的副本、回滚库快照或在分区时双写；无法保证权威数据连续性时封停带键入口。保证仅限保留期内网关侧至多一次准入与派发，不覆盖上游内部执行、外部代理重发或供应商计费。
 
-- 每进程最多增加一条串行 MySQL 连接，认领必须在调度和额度申请前收到事务提交确认，异常断开不重试。等待连接受排队及请求截止约束；阻塞 SQL 仍受数据库超时限制。每个新键一行，保存 SHA-256 十六进制摘要，不存原键、请求或结果。重复走唯一键冲突及按 ID 的审计查询，不生成新计费记录。限制客户端新键速率并监控数据库容量、锁等待和延迟，尤其是额度拒绝也会留行。
-- `processing_until` 按数据库 UTC 认领时刻加 `traffic.request_timeout_ms`，只影响查询显示，不是接管租约。成功审计与用量同事务写入；异步队列丢失、WAL 未同步或审计已清理时状态可能长期未知，认领仍有效。Redis 租约、短期 seen 键和 WAL 均无权清除认领。用同一 `request_id` 联查声明、`request_audits`、`usage_records`、可选 `usage_attempts` 和上游收据；意图不是收据。
-- 静态 `audit.idempotency_retention_hours`：默认 0 永久保留（`retain_until IS NULL`），或整数 24–8760，写入**新行最早可人工清理时间**，调整不追溯，网关不自动删行也不因过期放行。各副本统一配置，覆盖最长断网重试、排队、审计延迟与人工恢复时间。按每秒新键数 × 保留秒数估算行数（10/s 一天 864,000 行），另计未知记录和清理积压；用 `information_schema.tables` 的数据与索引实际字节校准。
-- 运维只在确认客户端不再重试、无在途执行且已完成对账后，按 `retain_until <= UTC_TIMESTAMP(3)` 索引分批筛选，核对成功审计和用量，按原 `request_id` 小批清理。缺审计、未决、未知或无截止的记录禁止按年龄自动回收。**物理删除后重发等同新请求**，需永久防重时不要清理。磁盘满或 SQL 故障时保持拒绝，不可切换至本地去重。
+- 每进程一条串行认领连接。先认领，再调度和申请额度；明确拒绝可按[判定条件](ARCHITECTURE.md)原位轮换，其余重复只查询。认领等待受排队和请求截止约束，拒绝标记等待至多一个排队超时；阻塞 SQL 另受数据库超时限制。`processing_until` 按数据库 UTC 认领时间加 `traffic.request_timeout_ms`，只控制查询显示。用各次 `request_id` 联查声明、审计、用量、可选账本及上游收据。声明只保留当前持有者 ID；前代拒绝的审计仍按旧 ID 保存。
+- 静态 `audit.idempotency_retention_hours` 默认 0 永久，或整数 24–8760，认领或轮换时固定，不追溯。起点是审计/用量事务提交后数据库执行结案标记的 UTC 时间，非接收或租约到期时间。仅已确认结案者写截止时间，0 对应 NULL。各副本统一设置，覆盖最长断网重试与恢复窗口，监控数据库时钟。**到期但未删除仍防重；物理删除后同键视为新请求**。
+- 静态 `audit.idempotency_cleanup_batch` 缺省 0 关闭；整数 1–500 才启用。启用 MySQL 时每个启用实例增加一个线程和独立连接，启动后等一秒，每轮结束再等一秒，单条条件 DELETE 按截止时间最多删除配置行数，仅 `completed`、保留小时在 24–8760 且 `retain_until <= UTC_TIMESTAMP(3)`。不碰旧行、未决、未知、可再竞争行、永久行或任何审计账本。关闭通知唤醒并等待线程退出；进行中的 SQL 仍可能等待超时。多副本上限相加，建议单实例先小批启用，观察锁等待、数据库错误与 `client_claim_cleanup_failed` / `client_claim_completion_unconfirmed`。删除权限不足、断连或证据缺失可能导致积压，不能据年龄强删。
+- 粗估容量：每秒成功新键数 × 保留秒数（10/s 一天 864,000 行），另计永久、历史、拒绝、未确认及积压，按 `information_schema.tables` 实测数据与索引大小校准；关闭清理时持续增长。限流新键，容量不足保持拒绝，不降级到本地。开清理前确认可接受窗口外再次扣款；退回永久策略先在**所有实例**关闭清理，单改保留小时不改变旧截止。回退应用先关闭入口、停清理并排空，保留新表结构、声明和 WAL，移除旧版不支持的配置后统一重启；回退不能恢复已删除的绑定，不在旧版继续接收重发。
 
-复验：仓外 Release 构建后运行 `ctest --test-dir "$BUILD" -V -R integration_idempotency`，使用临时 MySQL、Redis、回环上游和断回执代理，不依赖实际模型。
+复验：仓外完整 Release 构建后运行 `ctest --test-dir "$BUILD" -V -R 'integration_(idempotency|reclaim)'`，使用临时 MySQL、Redis、回环上游及仅测试二进制的提交故障注入，不依赖实际模型。
 
 ## 环境变量
 

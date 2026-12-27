@@ -132,6 +132,19 @@ int main()
             assert(modelgate::ParseConfig(json, cfg, error));
             assert(modelgate::ConfigJson(cfg)["audit"]["idempotency_retention_hours"] == hours);
         }
+        assert(cfg.idempotency_cleanup_batch == 0);
+        for (int batch : {0, 1, 500})
+        {
+            json["audit"]["idempotency_cleanup_batch"] = batch;
+            assert(modelgate::ParseConfig(json, cfg, error));
+            assert(modelgate::ConfigJson(cfg)["audit"]["idempotency_cleanup_batch"] == batch);
+        }
+        for (auto invalid : nlohmann::json::array({-1, 501, 1.5, true, "1"}))
+        {
+            json["audit"]["idempotency_cleanup_batch"] = invalid;
+            assert(!modelgate::ParseConfig(json, cfg, error));
+        }
+        json["audit"].erase("idempotency_cleanup_batch");
         for (int hours : {-1, 23, 8761})
         {
             json["audit"]["idempotency_retention_hours"] = hours;

@@ -156,6 +156,8 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
     if (c.batch_tpm_limit < 0 ||
         (c.batch_tpm_limit && (!c.batch_concurrency || c.batch_tpm_limit >= c.tpm_limit)))
         return bad("INVALID_BATCH_TPM_LIMIT");
+    if (c.idempotency_cleanup_batch < 0 || c.idempotency_cleanup_batch > 500)
+        return bad("INVALID_IDEMPOTENCY_CLEANUP_BATCH");
     if (c.idempotency_retention_hours != 0 &&
         (c.idempotency_retention_hours < 24 || c.idempotency_retention_hours > 8760))
         return bad("INVALID_IDEMPOTENCY_RETENTION");
@@ -345,6 +347,7 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
                                                       "timeout_ms",
                                                       "lease_ms",
                                                       "idempotency_retention_hours",
+                                                      "idempotency_cleanup_batch",
                                                       "timeout_seconds",
                                                       "queue",
                                                       "batch",
@@ -490,6 +493,7 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.wal.max_bytes = wal.value("max_bytes", c.wal.max_bytes);
         c.usage_ledger = audit.value("usage_ledger", c.usage_ledger);
         c.idempotency_retention_hours = audit.value("idempotency_retention_hours", 0);
+        c.idempotency_cleanup_batch = audit.value("idempotency_cleanup_batch", 0);
         c.audit_queue = audit.value("queue", c.audit_queue);
         c.audit_batch = audit.value("batch", c.audit_batch);
         c.audit_retries = audit.value("retries", c.audit_retries);
@@ -654,6 +658,7 @@ json ConfigJson(const ModelGateConfig &c)
                 {"max_bytes", c.wal.max_bytes}}},
               {"usage_ledger", c.usage_ledger},
               {"idempotency_retention_hours", c.idempotency_retention_hours},
+              {"idempotency_cleanup_batch", c.idempotency_cleanup_batch},
               {"queue", c.audit_queue},
               {"batch", c.audit_batch},
               {"retries", c.audit_retries},

@@ -35,7 +35,8 @@ struct ModelGateConfig
     } dispatch;
     int send_global_bytes = 0, send_tenant_bytes = 0;
     bool usage_ledger = false;
-    int idempotency_retention_hours = 0; // Earliest operator GC; zero means retain indefinitely.
+    int idempotency_retention_hours = 0; // From confirmed completion; zero retains indefinitely.
+    int idempotency_cleanup_batch = 0;   // Per replica per second; zero disables cleanup.
     bool stream_async = false; // Opt-in libcurl multi transport.
     int stream_admission_limit = 0; // Per instance, before shared quota; zero disables.
     int health_interval_ms = 3000, rpm_limit = 0, tpm_limit = 0, max_concurrency = 0;

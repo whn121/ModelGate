@@ -10,6 +10,7 @@
 
 - 时钟为进程内 `steady_clock`；`offset_us` 相对 `Connection` 写入 `HttpRequest.received_at` 的请求首字节到达时间（流水线前缀可能早于上一响应排空），`duration_us` 为区间长度，区间可能嵌套，不相加。`attempt=0` 表示请求级；正数为单次尝试或预备写入的序号，不证明发出。无观测不填 0。
 - `queue` 到建立上下文，含收包和调度开销，并非纯排队等待；进入上下文之前的过期用既有池指标，不能由跟踪覆盖。`redis_admission` 包含池借用、通信与执行，不是 Redis 服务端 CPU。
+- 普通带幂等键请求另计一次认领/查询区间 `claim_owner`、`claim_conflict`、`claim_processing`、`claim_completed`、`claim_unknown` 或 `claim_unavailable`（含锁等待与 SQL）；ID 为本次查询 ID，不是返回给客户端的原持有者 ID。只有确证未扣未发时才计标记区间 `refusal_recorded` 或 `refusal_unconfirmed`，后者包括未命中、超时或丢回执；不能凭跟踪授权重试。缺失事件不推定成功。
 - `intent_mutex` 为取得初始客户端互斥锁；`intent_pool` 为后续找空位/条件变量等待（含重获互斥锁）；`intent_sql` 为客户端 Execute 区间，可能含连接、准备、SQL 内锁等待、提交或失败后的关闭。只有另行取得同语句证据才能讨论具体锁或刷盘；全局 fsync 增量不能分摊给特定请求。
 - `upstream` 为准备调用至返回，异步含提交与完成排队。`first_content` 自 curl 传输开始，复用已有 JSON 解析，SSE 取首次非空字符串 `choices[].delta.content`，普通 JSON 在完整解析时取 `message.content`。均非首字节、首个 SSE 帧或模型实际首 token。`send_enqueue`/`send_refused` 是每个 sink 首次调用耗时，不表示 TCP 对端已收。`settlement` 包含配额 Release，不是 SQL 提交。
 - 客户端独立用 `scripts/bench_usage_mix.py::measure` 从**计划发送**计时，保存 `dispatch_ms`、`elapsed_ms` 和 SSE `ttft_ms`；JSON 比对完整正文和用量，SSE 还核验分块、六个内容事件、用量和 DONE。不要跨时钟直接相减。

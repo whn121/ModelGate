@@ -9,7 +9,7 @@ from threading import Thread
 import time
 
 from integration_stream_async import BURST, DONE, Upstream, connect, metric
-from integration_tenant_platform import BATCH, USAGE, block_batch_inserts, four_slot_config, gateway
+from integration_tenant_platform import BATCH, STREAM, USAGE, block_batch_inserts, four_slot_config, gateway
 from support import KEY, Processes, abort_http, call, chat, eventually, services
 
 
@@ -149,6 +149,21 @@ def exercise(proc, db, up):
         peaks = [metric(p, 'send_' + k + '_peak_bytes') for k in ['pending', 'tenant', 'global']]
         assert all(0 < n <= cap for n, cap in zip(peaks, [32768, 65536, 98304]))
         print('parallel SSE peaks', peaks, 'pauses', metric(p, 'stream_async_pauses_total'), flush=True)
+        # A stalled online reader must not consume the remaining tenant's headroom.
+        stalled = connect(p, 'burst', tiny=True)
+        try:
+            eventually(lambda: metric(p, 'send_global_bytes') > 0)
+            queued = metric(p, 'send_global_bytes')
+            for _ in range(4):
+                result = call(p, body=chat(stream=True, test_case='isolated'), key=BATCH)
+                assert result[0] == 200 and result[2] == STREAM
+            assert metric(p, 'stream_admission_inflight') == 1
+            print('stalled reader reserved', queued, 'other tenant complete 4/4', flush=True)
+        finally:
+            abort_http(*stalled)
+        eventually(lambda: metric(p, 'send_global_bytes') == metric(p, 'send_active_tenants') == 0)
+        eventually(lambda: metric(p, 'stream_admission_inflight') == metric(p, 'dispatch_running') == 0)
+        assert call(p, body=chat(stream=True, test_case='burst'))[2] == BURST + DONE
         client, response = connect(p, 'burst')
         proc.stop(gate)
         response.close()

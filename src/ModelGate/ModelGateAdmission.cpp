@@ -432,9 +432,21 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
         }
         using State = Persistence::ClaimState;
         std::string original;
+        const auto begin = ctx->TraceEnabled() ? RequestContext::Clock::now() : RequestContext::Clock::time_point{};
         const auto state = s->config.auth_enabled
                                ? persistence_.ClaimClientRequest(*ctx, path, Digest(key), fingerprint, original)
                                : State::Unavailable;
+        if (ctx->TraceEnabled())
+        {
+            // One lookup event per caller, never tag the log with the key or the prior owner's ID.
+            const auto stage = state == State::Owner       ? "claim_owner"
+                               : state == State::Conflict   ? "claim_conflict"
+                               : state == State::Processing ? "claim_processing"
+                               : state == State::Completed ? "claim_completed"
+                               : state == State::Unknown   ? "claim_unknown"
+                                                           : "claim_unavailable";
+            ctx->Trace(stage, 0, begin);
+        }
         if (state != State::Owner)
         {
             // A status lookup is not another billable request. Do not Finalize it or
@@ -453,6 +465,7 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
             return;
         }
         ctx->client_claimed = true;
+        ctx->client_retryable = true; // Queue expiry and local permits precede Acquire.
         const auto now = RequestContext::Clock::now();
         if (now >= ctx->deadline || now >= ctx->start + std::chrono::milliseconds(s->config.queue_timeout_ms))
         {
@@ -539,7 +552,8 @@ void ModelGateService::Admit(const std::shared_ptr<RequestContext> &ctx, const s
     const auto acquire_start = std::chrono::steady_clock::now();
     const bool acquired =
         traffic_.Acquire(ctx, al, ml, budget, lease, error,
-                         Limits{s->config.rpm_limit, s->config.tpm_limit, s->config.max_concurrency});
+                         Limits{s->config.rpm_limit, s->config.tpm_limit, s->config.max_concurrency},
+                         ctx->client_claimed ? &ctx->client_retryable : nullptr);
     quota_acquire_.Observe(
         std::chrono::duration<double>(std::chrono::steady_clock::now() - acquire_start).count());
     if (!acquired)

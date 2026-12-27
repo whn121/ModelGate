@@ -109,12 +109,21 @@ TrafficController::TrafficController(const ModelGateConfig &c) : config_(c), poo
 TrafficController::~TrafficController() = default;
 bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limits agent, Limits model,
                                 long long budget, std::shared_ptr<Lease> &out, std::string &error,
-                                Limits global)
+                                Limits global, bool *no_debit)
 {
+    // Deny by default, including exceptions surfaced as queue expiry by DispatchQueue.
+    if (no_debit)
+        *no_debit = false;
+    auto refused = [&]
+    {
+        if (no_debit)
+            *no_debit = true;
+        return false;
+    };
     if (budget < 0 || budget > 1000000000LL)
     {
         error = "INVALID_TOKEN_BUDGET";
-        return false;
+        return refused();
     }
     auto l = std::make_shared<Lease>();
     l->id = ctx->request_id;
@@ -124,7 +133,7 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
     if (ctx->cancelled || started >= ctx->deadline)
     {
         error = "REDIS_DEADLINE";
-        return false;
+        return refused();
     }
     l->valid_until = started + std::chrono::milliseconds(config_.redis.lease_ms);
     const auto until_ns =
@@ -167,6 +176,8 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
         auto *r = pool_.Command(args, error, ctx->deadline);
         if (ctx->TraceEnabled())
             ctx->Trace("redis_admission", 0, trace_start);
+        if (no_debit && !r && error == "REDIS_POOL_EXHAUSTED") // Borrow failed before sending any command.
+            *no_debit = true;
         if (!r && error.empty())
             error = "REDIS_UNAVAILABLE";
         else if (r)
@@ -174,6 +185,16 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
             if (r->type == REDIS_REPLY_ARRAY && r->elements == 2 && r->element[0]->str)
             {
                 error = r->element[0]->str;
+                // Only exact pre-write Lua replies prove no scope was charged.
+                if (no_debit)
+                {
+                    if (r->element[0]->type != REDIS_REPLY_STRING || r->element[0]->len != error.size() ||
+                        r->element[1]->type != REDIS_REPLY_INTEGER || r->element[1]->integer != 0)
+                        error = "REDIS_UNAVAILABLE";
+                    else if (error == "RPM_LIMIT" || error == "TPM_LIMIT" || error == "CONCURRENCY_LIMIT" ||
+                             error == "BATCH_SHARED_LIMIT" || error == "BATCH_TPM_LIMIT")
+                        *no_debit = true;
+                }
             }
             else
                 error = "REDIS_UNAVAILABLE";
@@ -244,19 +265,19 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
             {
                 error = "RPM_LIMIT";
                 ++rpm_limited_;
-                return false;
+                return refused();
             }
             if (d.tpm > 0 && b.tpm < budget * Scale)
             {
                 error = limits.size() > 3 && i + 1 == limits.size() ? "BATCH_TPM_LIMIT" : "TPM_LIMIT";
                 ++tpm_limited_;
-                return false;
+                return refused();
             }
             if (d.concurrency > 0 && b.leases.size() >= static_cast<size_t>(d.concurrency))
             {
                 error = limits.size() > 3 && i + 1 == limits.size() ? "BATCH_SHARED_LIMIT" : "CONCURRENCY_LIMIT";
                 ++concurrency_limited_;
-                return false;
+                return refused();
             }
         }
         for (const auto &s : l->scopes)
@@ -283,14 +304,15 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
     error.clear();
     return true;
 }
-void TrafficController::Release(const std::shared_ptr<Lease> &l, long long actual)
+bool TrafficController::Release(const std::shared_ptr<Lease> &l, long long actual)
 {
     if (!l)
-        return;
+        return false;
     std::lock_guard<std::mutex> lease_lock(l->mutex);
     if (l->released)
-        return;
+        return false;
     l->released = true;
+    bool confirmed = actual >= 0 && actual <= 1000000000LL;
     {
         std::lock_guard<std::mutex> g(mutex_);
         leases_.erase(l->id);
@@ -313,6 +335,7 @@ void TrafficController::Release(const std::shared_ptr<Lease> &l, long long actua
             ++release_failed_;
         else if (r->integer == 0)
             ++release_missing_; // No live lease observed; settlement was not confirmed.
+        confirmed = confirmed && r && r->type == REDIS_REPLY_INTEGER && r->integer == 1;
         if (r)
             freeReplyObject(r);
     }
@@ -327,6 +350,7 @@ void TrafficController::Release(const std::shared_ptr<Lease> &l, long long actua
             {
                 const bool valid =
                     it->second > UnixMillis() && std::chrono::steady_clock::now() < l->valid_until;
+                confirmed = confirmed && valid && !b.faulted;
                 b.leases.erase(it);
                 if (valid && b.tpm_limit)
                 {
@@ -343,14 +367,18 @@ void TrafficController::Release(const std::shared_ptr<Lease> &l, long long actua
                     b.tpm = std::min(b.tpm_limit * Scale, b.tpm - delta * Scale);
                     if (b.tpm < -MaxCredit)
                     {
+                        confirmed = false;
                         b.faulted = true;
                         ++quota_faults_;
                     }
                 }
             }
+            else
+                confirmed = false;
             seen_[l->id] = UnixMillis() + 60000;
         }
     }
+    return confirmed;
 }
 void TrafficController::Renew()
 {

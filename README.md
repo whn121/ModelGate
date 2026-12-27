@@ -55,7 +55,7 @@ bash scripts/test.sh --quick
 | HTTP/1.1 keep-alive | [连接用例](tests/integration_keep_alive.py#L70)覆盖流水线、写侧半关闭和不完整尾包；[SSE 用例](tests/integration_keep_alive.py#L120)验证同步/异步流成功或报错后，仍能在同一连接上发请求。 |
 | 双副本共享 TPM | 两个网关共用[临时 Redis](tests/integration_batch_tpm.py#L15)。[限额断言](tests/integration_batch_tpm.py#L46)对比离线 TPM 上限开关：关闭时在线请求被拒（`TPM_LIMIT`）；开启后离线请求被拒（`BATCH_TPM_LIMIT`），在线返回 `200`。 |
 
-[全量回归](docs/TESTING.md)当前共 **42 项**，在 WSL/GCC Release 下通过（临时 Redis 和 MySQL，Mock 上游）。[本机 llama.cpp 验收](docs/REAL_MODEL_ACCEPTANCE.md)单独验证故障切换、全部上游不可用时返回 `503` 及重启后恢复 `200`，不计入默认套件。
+[全量回归](docs/TESTING.md)当前共 **43 项**，在 WSL/GCC Release 下通过（临时 Redis 和 MySQL，Mock 上游）。[本机 llama.cpp 验收](docs/REAL_MODEL_ACCEPTANCE.md)单独验证故障切换、全部上游不可用时返回 `503` 及重启后恢复 `200`，不计入默认套件。
 
 <a name="构建"></a>
 <a name="构建和试跑"></a>
@@ -91,7 +91,7 @@ JSON / SSE 终态 ──► Finalize（CAS） ──► 审计队列 ──► �
 - **流量隔离**：[准入控制](src/ModelGate/TrafficController.cpp)用 Redis Lua 原子检查全局、租户、租户 × 模型和离线配额。
 - **流式背压**：[异步 SSE](src/ModelGate/UpstreamClient.cpp) 用 libcurl multi 驱动上游；客户端发送缓冲满时，`CURL_WRITEFUNC_PAUSE` 只暂停对应的流。
 - **路由与配置**：网关在同一模型的健康实例间选择上游。MySQL 保存动态配置的 JSON 快照，各副本轮询并原子替换不可变 Snapshot；管理写入使用 `If-Match` 做乐观并发控制。内置 `/console` 可查看指标、修改上游权重、查询用量。
-- **客户端重发**：普通 POST 可选 [Idempotency-Key](docs/API.md#普通-post-幂等与状态查询可选)，在准入前按已鉴权 Agent 和端点持久认领，同键重发只查询状态，不回放 JSON 或 SSE。需先完成[迁移 005 与全副本升级](docs/DEPLOYMENT.md#客户端幂等)。
+- **客户端重发**：普通 POST 可选 [Idempotency-Key](docs/API.md#普通-post-幂等与状态查询可选)，在准入前按已鉴权 Agent 和端点持久认领，只允许确证未扣额且未派发的拒绝由客户端原键原文再竞争；其余重发在保留期内只查询状态，不回放 JSON 或 SSE。需先完成[迁移 005、006 与全副本升级](docs/DEPLOYMENT.md#客户端幂等)。
 - **用量账本**：[持久化层](src/ModelGate/Persistence.cpp)在派发前写入 `pending`，`Finalize` 通过 CAS 只收尾一次，终态区分 `confirmed`、`unknown` 和 `not_sent`，缺失用量不记作 0。启用 [WAL](src/ModelGate/AuditWal.cpp) 时，先 `fdatasync` 再写库，提交后推进 checkpoint，重启可按本地主键幂等重放。
 
 更多细节见[架构与线程模型](docs/ARCHITECTURE.md)和[设计取舍](docs/DESIGN.md)。

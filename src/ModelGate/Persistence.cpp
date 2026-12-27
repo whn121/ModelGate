@@ -3,6 +3,7 @@
 #include "RequestContext.h"
 #include <algorithm>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 namespace modelgate
 {
@@ -42,6 +43,8 @@ Persistence::Persistence(const ModelGateConfig &c) : config_(c)
             spooler_ = std::thread([this] { Spool(); });
         if (c.mysql.enabled)
             writer_ = std::thread([this] { Writer(); });
+        if (c.mysql.enabled && c.idempotency_cleanup_batch)
+            cleaner_ = std::thread([this] { CleanupClaims(); });
     }
     catch (...)
     {
@@ -418,14 +421,13 @@ Persistence::ClaimState Persistence::ClaimClientRequest(const RequestContext &ct
         return ClaimState::Unavailable;
     try
     {
-        // Only a positively acknowledged INSERT + COMMIT grants permission. Neither
+        // Only a positively acknowledged INSERT or owner rotation + COMMIT grants permission. Neither
         // a timed-out claim nor a stale/missing audit ever authorizes a takeover.
         bool duplicate = false;
         Execute(claims_, "START TRANSACTION");
         Execute(claims_, "INSERT INTO client_request_claims(agent_id,endpoint,key_hash,fingerprint,"
-                         "request_id,processing_until,retain_until) VALUES(?,?,?,?,?,"
-                         "TIMESTAMPADD(MICROSECOND,?,UTC_TIMESTAMP(3)),"
-                         "TIMESTAMPADD(HOUR,NULLIF(?,'0'),UTC_TIMESTAMP(3)))",
+                         "request_id,processing_until,claim_state,retention_hours) VALUES(?,?,?,?,?,"
+                         "TIMESTAMPADD(MICROSECOND,?,UTC_TIMESTAMP(3)),'owned',?)",
                 {ctx.agent_id, endpoint, key_hash, fingerprint, ctx.request_id,
                  std::to_string(1000LL * config_.request_timeout_ms),
                  std::to_string(config_.idempotency_retention_hours)}, &duplicate);
@@ -436,31 +438,118 @@ Persistence::ClaimState Persistence::ClaimClientRequest(const RequestContext &ct
         }
         // The audit and any metering updates already commit together (including WAL replay).
         // Read only bounded metadata, not the prompt, response or audit JSON.
-        auto rows = Execute(claims_, "SELECT c.fingerprint,c.request_id,a.state,"
-                                     "c.processing_until > UTC_TIMESTAMP(3) FROM client_request_claims c "
-                                     "LEFT JOIN request_audits a ON a.request_id=c.request_id "
-                                     "WHERE c.agent_id=? AND c.endpoint=? AND c.key_hash=?",
-                            {ctx.agent_id, endpoint, key_hash});
-        Execute(claims_, "ROLLBACK");
-        if (rows.size() != 1)
-            return ClaimState::Unavailable;
-        const auto &row = rows.front();
-        if (row[0] != fingerprint)
-            return ClaimState::Conflict;
-        if (row[1].size() != 48 || row[1].find_first_not_of("0123456789abcdef") != std::string::npos)
-            return ClaimState::Unavailable;
-        original_id = row[1];
-        if (row[2] == "COMPLETED")
-            return ClaimState::Completed;
-        return row[2].empty() && row[3] == "1" ? ClaimState::Processing : ClaimState::Unknown;
+        // No status means a verified retryable binding, not permission to execute.
+        auto lookup = [&]() -> std::optional<ClaimState>
+        {
+            auto rows = Execute(claims_, "SELECT c.fingerprint,c.request_id,a.state,"
+                                         "c.processing_until > UTC_TIMESTAMP(3),c.claim_state "
+                                         "FROM client_request_claims c LEFT JOIN request_audits a "
+                                         "ON a.request_id=c.request_id "
+                                         "WHERE c.agent_id=? AND c.endpoint=? AND c.key_hash=?",
+                                {ctx.agent_id, endpoint, key_hash});
+            Execute(claims_, "ROLLBACK"); // Drop shared locks before competing for the row.
+            if (rows.size() != 1)
+                return ClaimState::Unavailable;
+            const auto &row = rows.front();
+            if (row[0] != fingerprint)
+                return ClaimState::Conflict;
+            if (row[1].size() != 48 || row[1].find_first_not_of("0123456789abcdef") != std::string::npos)
+                return ClaimState::Unavailable;
+            original_id = row[1];
+            if (row[4] == "retryable" && row[2] != "COMPLETED")
+                return std::nullopt;
+            if (row[2] == "COMPLETED")
+                return ClaimState::Completed;
+            return row[2].empty() && row[3] == "1" ? ClaimState::Processing : ClaimState::Unknown;
+        };
+        if (const auto state = lookup())
+            return *state;
+        // Rotate in place. Never delete the binding or take a later generation on a CAS miss.
+        const auto previous = std::move(original_id);
+        original_id.clear();
+        Execute(claims_, "START TRANSACTION");
+        Execute(claims_, "UPDATE client_request_claims SET request_id=?,claim_state='owned',"
+                         "processing_until=TIMESTAMPADD(MICROSECOND,?,UTC_TIMESTAMP(3)),retention_hours=? "
+                         "WHERE agent_id=? AND endpoint=? AND key_hash=? AND fingerprint=? AND request_id=? "
+                         "AND claim_state='retryable' AND retain_until IS NULL",
+                {ctx.request_id, std::to_string(1000LL * config_.request_timeout_ms),
+                 std::to_string(config_.idempotency_retention_hours), ctx.agent_id, endpoint, key_hash,
+                 fingerprint, previous});
+        if (Execute(claims_, "SELECT ROW_COUNT()") == Rows{{"1"}})
+        {
+            Execute(claims_, "COMMIT");
+            return ClaimState::Owner;
+        }
+        if (const auto winner = lookup()) // Read the winner without attempting another rotation.
+            return *winner;
+        original_id.clear();
+        return ClaimState::Unavailable;
     }
     catch (...)
     {
+        original_id.clear();
         if (claims_)
             mysql_close(claims_);
         claims_ = nullptr;
         return ClaimState::Unavailable;
     }
+}
+
+bool Persistence::MarkClientRefused(const std::string &request_id)
+{
+    std::unique_lock<std::timed_mutex> lock(claims_mutex_, std::defer_lock);
+    if (!lock.try_lock_for(std::chrono::milliseconds(config_.queue_timeout_ms)))
+        return false;
+    try
+    {
+        Execute(claims_, "START TRANSACTION");
+        Execute(claims_, "UPDATE client_request_claims SET claim_state='retryable' "
+                         "WHERE request_id=? AND claim_state='owned'", {request_id});
+        const bool changed = Execute(claims_, "SELECT ROW_COUNT()") == Rows{{"1"}};
+        Execute(claims_, "COMMIT");
+        return changed;
+    }
+    catch (...)
+    {
+        // No retry or inferred success: only a later authoritative read can allow rotation.
+        if (claims_)
+            mysql_close(claims_);
+        claims_ = nullptr;
+        return false;
+    }
+}
+
+void Persistence::CleanupClaims()
+{
+    MYSQL *db = nullptr;
+    std::unique_lock<std::mutex> lock(queue_mutex_);
+    while (!cleanup_ready_.wait_for(lock, std::chrono::seconds(1), [this] { return stopped_; }))
+    {
+        lock.unlock();
+        try
+        {
+            if (!db)
+                Execute(db, "SET SESSION innodb_lock_wait_timeout=1");
+            Execute(db, "START TRANSACTION");
+            // One locking statement: no stale list of keys to delete after reuse.
+            Execute(db, "DELETE FROM client_request_claims WHERE claim_state='completed' "
+                        "AND retention_hours BETWEEN 24 AND 8760 AND retain_until <= UTC_TIMESTAMP(3) "
+                        "ORDER BY retain_until LIMIT " +
+                        std::to_string(config_.idempotency_cleanup_batch));
+            Execute(db, "COMMIT");
+        }
+        catch (...)
+        {
+            if (db)
+                mysql_close(db);
+            db = nullptr;
+            LOG_WARN("client_claim_cleanup_failed");
+        }
+        lock.lock();
+    }
+    lock.unlock();
+    if (db)
+        mysql_close(db);
 }
 
 bool Persistence::BeginUsageAttempt(RequestContext &ctx, const std::string &upstream, int attempt,
@@ -710,6 +799,33 @@ void Persistence::WriteBatch(const std::vector<json> &batch)
         }
     }
     Execute(audit_, "COMMIT");
+    // Only after the durable audit/usage commit. A failed marker must not poison
+    // the WAL or unrelated requests. Replays cannot extend retention or touch a new owner.
+    for (const auto &record : batch)
+    {
+        if (!record.value("client_settled", false))
+            continue;
+        try
+        {
+            Execute(audit_, "START TRANSACTION");
+            Execute(audit_, "UPDATE client_request_claims c JOIN request_audits a USING(request_id) "
+                            "JOIN usage_records u USING(request_id) LEFT JOIN usage_attempts t "
+                            "ON t.request_id=c.request_id AND t.attempt_no=1 "
+                            "SET c.claim_state='completed',c.retain_until="
+                            "TIMESTAMPADD(HOUR,NULLIF(c.retention_hours,0),UTC_TIMESTAMP(3)) "
+                            "WHERE c.request_id=? AND c.claim_state='owned' AND a.state='COMPLETED' "
+                            "AND u.total_tokens IS NOT NULL AND ((?='0' AND t.request_id IS NULL) "
+                            "OR (t.meter_state='confirmed' AND t.total_tokens=u.total_tokens))",
+                    {record.at("request_id"), record.contains("metered_attempts") ? "1" : "0"});
+            Execute(audit_, "COMMIT");
+        }
+        catch (...)
+        {
+            DisconnectAudit();
+            LOG_WARN("client_claim_completion_unconfirmed");
+            break;
+        }
+    }
 }
 void Persistence::Spool()
 {
@@ -870,9 +986,12 @@ void Persistence::Stop()
         stopped_ = true;
         stop_deadline_ =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(config_.audit_shutdown_ms);
+        cleanup_ready_.notify_one();
         audit_ready_.notify_all();
         wal_ready_.notify_one();
     }
+    if (cleaner_.joinable())
+        cleaner_.join();
     if (spooler_.joinable())
         spooler_.join();
     if (writer_.joinable())

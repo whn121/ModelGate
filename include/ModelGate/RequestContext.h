@@ -19,6 +19,7 @@ struct RequestContext
     int retries = 0;
     bool claim_conflict = false;
     bool client_claimed = false;
+    bool client_retryable = false; // Proof of no quota debit and no send, never inferred from HTTP status.
     bool dispatched = false;
     long long estimate = 0, dispatch_order = 0;
     int token_weight = 1;

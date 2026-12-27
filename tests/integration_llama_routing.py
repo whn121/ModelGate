@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 
-from support import ADMIN, Processes, call, chat, config
+from support import ADMIN, Processes, call, chat, config, port
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -80,6 +80,24 @@ with (ThreadingHTTPServer(('127.0.0.1', 0), Upstream) as a,
             if actual != expected:
                 failures.append((label, actual, expected))
         assert not failures, failures
+        # A valid partial sample is not a KV measurement. With require_kv, never
+        # silently substitute the context proxy, even when both endpoints reply.
+        cfg['listen']['port'] = port()
+        cfg['routing'].update(policy='llama_pressure', require_kv=True)
+        _, strict = processes.gate(cfg, 'strict')
+        time.sleep(1.6)
+        assert pick(strict) == (0, 1)
+        a.metric_value = '0\nllamacpp:kv_cache_usage_ratio 0.9'
+        b.metric_value = '0\nllamacpp:kv_cache_usage_ratio 0.1'
+        time.sleep(1.6)
+        before = counts(strict)
+        status, headers, _ = call(strict, body=chat())
+        assert status == 200 and headers['X-ModelGate-Upstream'] == 'up-b'
+        assert counts(strict) == (before[0]+1, before[1])
+        b.metric_value = None
+        time.sleep(1.6)
+        assert pick(strict) == (0, 1)
+        print('pressure: missing KV fallback, biased KV selects B, stale endpoint fallback', flush=True)
     finally:
         for server in (a, b):
             server.shutdown()

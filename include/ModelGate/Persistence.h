@@ -28,6 +28,7 @@ class Persistence
     ClaimState ClaimClientRequest(const RequestContext &, const std::string &endpoint,
                                   const std::string &key_hash, const std::string &fingerprint,
                                   std::string &original_id);
+    bool MarkClientRefused(const std::string &request_id);
     bool BeginUsageAttempt(RequestContext &, const std::string &upstream, int attempt, long long reserved);
     nlohmann::json UsageSummary(const std::string &upstream, long long from, long long to);
     void Enqueue(nlohmann::json);
@@ -54,6 +55,7 @@ class Persistence
     bool Connect(MYSQL *&);
     Rows Execute(MYSQL *&, const std::string &, const std::vector<std::string> & = {},
                  bool *duplicate = nullptr);
+    void CleanupClaims();
     void Writer();
     void Spool();
     void WriteBatch(const std::vector<nlohmann::json> &);
@@ -82,7 +84,8 @@ class Persistence
     std::condition_variable audit_ready_, wal_ready_;
     std::uint64_t wal_generation_ = 0; // guarded by queue_mutex_, incremented after a durable append
     std::deque<nlohmann::json> queue_;
-    std::thread writer_, spooler_;
+    std::thread writer_, spooler_, cleaner_;
+    std::condition_variable cleanup_ready_;
     DurationMetric batch_latency_, ledger_latency_, ledger_wait_, ledger_db_;
     std::atomic<long long> ledger_failed_{0}, ledger_in_use_{0}, ledger_timeouts_{0};
     std::size_t queue_peak_ = 0;

@@ -64,9 +64,15 @@ int main()
     assert(error == "TPM_LIMIT");
 
     TrafficController atomic(cfg);
-    assert(!atomic.Acquire(Context(), {}, {0, 1, 0}, 2, lease, error, {1, 0, 0}));
-    assert(atomic.Acquire(Context(), {}, {}, 0, lease, error, {1, 0, 0}));
-    atomic.Release(lease);
+    bool no_debit = false;
+    auto keyed = Context();
+    assert(!atomic.Acquire(keyed, {}, {0, 1, 0}, 2, lease, error, {1, 0, 0}, &no_debit));
+    assert(no_debit && error == "TPM_LIMIT");
+    assert(atomic.Acquire(keyed, {}, {}, 0, lease, error, {1, 0, 0}, &no_debit));
+    assert(!no_debit);
+    assert(!atomic.Acquire(keyed, {}, {}, 0, other, error, {}, &no_debit));
+    assert(!no_debit && error == "DUPLICATE_LEASE");
+    assert(atomic.Release(lease, 0));
 
     TrafficController concurrent(cfg);
     auto shared = Context();

@@ -24,8 +24,8 @@ class TrafficController
     explicit TrafficController(const ModelGateConfig &);
     ~TrafficController();
     bool Acquire(const std::shared_ptr<RequestContext> &, Limits, Limits, long long, std::shared_ptr<Lease> &,
-                 std::string &, Limits global);
-    void Release(const std::shared_ptr<Lease> &, long long actual = -1);
+                 std::string &, Limits global, bool *no_debit = nullptr);
+    bool Release(const std::shared_ptr<Lease> &, long long actual = -1);
     void Renew();
     nlohmann::json Stats() const;
 

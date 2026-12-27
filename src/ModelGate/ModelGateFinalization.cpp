@@ -42,6 +42,14 @@ void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const 
         if (status == 429)
             ++limited_;
     }
+    if (c->client_claimed && c->client_retryable && !lease && !c->upstream_attempts)
+    {
+        const auto begin = c->TraceEnabled() ? RequestContext::Clock::now() : RequestContext::Clock::time_point{};
+        const bool marked = persistence_.MarkClientRefused(c->request_id);
+        if (c->TraceEnabled())
+            c->Trace(marked ? "refusal_recorded" : "refusal_unconfirmed", 0, begin);
+    }
+    bool settled = false;
     long long actual = 0;
     if (lease)
     {
@@ -63,7 +71,7 @@ void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const 
                     actual += attempt.at("usage").at("total_tokens").get<long long>();
             }
         }
-        traffic_.Release(lease, actual);
+        settled = traffic_.Release(lease, actual);
         if (c->TraceEnabled())
             c->Trace("settlement", 0, start);
         quota_release_.Observe(
@@ -103,6 +111,11 @@ void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const 
     if (c->dispatched)
         record["dispatch"] = {{"order", c->dispatch_order}, {"estimate", c->estimate},
                               {"actual", c->upstream_attempts ? actual : 0}, {"weight", c->token_weight}};
+    if (c->client_claimed && success && !cancelled && settled && c->usage.is_object() &&
+        c->upstream_attempts == 1 &&
+        (!initial_.usage_ledger || (c->metered_attempts.size() == 1 &&
+                                   c->metered_attempts.front().at("state") == "confirmed")))
+        record["client_settled"] = true;
     if (!c->metered_attempts.empty())
         record["metered_attempts"] = std::move(c->metered_attempts);
     persistence_.Enqueue(std::move(record));
