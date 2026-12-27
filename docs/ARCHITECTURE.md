@@ -139,7 +139,7 @@ git -C ../EchoNet ls-tree -r 7f1d4e8 -- include/Reactor/Channel.h src/Reactor/Ch
 git ls-tree -r 5c2414e -- include/Reactor/Channel.h src/Reactor/Channel.cpp
 ```
 
-网关后续改变了事件处理方式：[Channel](../src/Reactor/Channel.cpp) 收到 `EPOLLRDHUP` 时继续读剩余数据，[Connection](../src/Net/Connection.cpp) 在响应结束后检查已缓冲的下一条请求。若客户端已经关闭写端，完整请求仍可获得响应，不完整尾部不会转发。[TCP 回归测试](../tests/integration_keep_alive.py)同时核对响应正文、EOF 和上游实际收到的请求数，见[运行命令与结果](RESUME_EVIDENCE.md)。
+网关后续改变了事件处理方式：[Channel](../src/Reactor/Channel.cpp) 收到 `EPOLLRDHUP` 时继续读剩余数据，[Connection](../src/Net/Connection.cpp) 在响应结束后检查已缓冲的下一条请求。若客户端已经关闭写端，完整请求仍可获得响应，不完整尾部不会转发。[TCP 回归测试](../tests/integration_keep_alive.py)同时核对响应正文、EOF 和上游实际收到的请求数，见[测试指南](TESTING.md)。
 
 ### 交付与验收记录
 

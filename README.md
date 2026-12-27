@@ -4,6 +4,19 @@ ModelGate 是一个 **C++17 多租户 LLM API 网关**。在线对话和离线�
 
 网关负责鉴权、路由、SSE 流式转发和用量记录，推理由 llama.cpp、vLLM 等 OpenAI 兼容服务完成。
 
+[![CI](https://github.com/whn121/ModelGate/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/whn121/ModelGate/actions/workflows/ci.yml)
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-blue.svg)](CMakeLists.txt)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+## 核心特性
+
+- **多租户鉴权**：Agent / API Key 分级，SHA-256 摘要存储，按租户控制权限与配额。
+- **流量治理**：Redis Lua 原子实现 RPM / TPM / 并发配额，在线与离线任务隔离。
+- **SSE 流式转发**：同步与异步 libcurl multi 传输，支持背压暂停和慢读隔离。
+- **路由与容错**：平滑加权轮询、健康检查、熔断和连接前安全重试。
+- **用量账本**：MySQL 审计与可选 WAL，派发前写意图、CAS 收尾、幂等对账。
+- **网络底座**：Reactor / epoll、事件循环与多线程池，复用并改进自 EchoNet。
+
 [运行 Mock 演示](#mock-演示) · [本地回归](#本地回归) · [复现混合压测](docs/benchmarks/usage-mix-125.md#复跑) · [架构与源码](#架构)
 
 [可选增量：指标路由、过载准入、发送预算、Token 公平及任务关联 v1](docs/FIVE.md)

@@ -141,7 +141,7 @@ API 不等审计 fsync；内存/未 durable 数据在 crash/shutdown 超预算�
 
 ## 10. 收口边界
 
-已完成定向修复，不追加非必要架构。演示、题库、源码、包的状态以 FINAL_CHANGES/FINAL_VALIDATION 和 DELIVERY_MANIFEST 为准。技术面试最值得讲的五点：三 scope 令牌桶和 TPM 欠账；租约续期与 fencing 边界；CAS/SSE 背压与截止；JSON 权威+事务投影+版本传播；WAL COMMIT/checkpoint 幂等恢复。
+已完成定向修复，不追加非必要架构。演示、源码、包的状态以 FINAL_CHANGES/FINAL_VALIDATION 和 DELIVERY_MANIFEST 为准。核心实现点包括：三 scope 令牌桶和 TPM 欠账；租约续期与 fencing 边界；CAS/SSE 背压与截止；JSON 权威+事务投影+版本传播；WAL COMMIT/checkpoint 幂等恢复。
 
 仍接受的边界：TPM 软预算、Redis failover 非强一致、异步审计可能丢失、撤权最终一致、MySQL/fsync 无强制实时取消、每连接单请求、缺内置 TLS/Cluster、默认 TSan 运行环境错误（兼容子进程条件下已全量通过）。它们没有伪装为已支持能力。适合作为可复现 C++/AI 后端主项目展示，不等于金融计费级零丢失服务或生产多地域认证。
 

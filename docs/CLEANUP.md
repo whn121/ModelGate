@@ -47,7 +47,7 @@ README 合并重复验收段落，补齐可执行的管理查询→Agent→Key�
 | 老验收数据看似覆盖新源码 | FINAL_* / PERFORMANCE 标注功能收口快照；原数值、源码位置与失败证据保留 |
 | 示例隐式使用 receive_timeout_ms/rpm_burst | 三份 JSON 显式写 10000/1；逐一用真实 LoadConfig/ConfigJson 比较，有效配置与基线完全相同 |
 
-DEPLOYMENT、API、ARCHITECTURE、DEMO、PROJECT_SHOWCASE 和 README 同步交叉引用。INTERVIEW_DEEP_DIVE 依据实际函数核对，没有引用本轮删除的无用 API。Docker/Compose、迁移、CMake、脚本入口也已对照；没有顺手调整功能、SQL 或镜像版本。
+DEPLOYMENT、API、ARCHITECTURE、DEMO 和 README 同步交叉引用。Docker/Compose、迁移、CMake、脚本入口也已对照；没有顺手调整功能、SQL 或镜像版本。
 
 单独记录的必要部署修复：`deploy/redis-acl.example` 原文件含注释行，Redis 7 以 “should start with user keyword” 拒绝启动；即使移除注释，原规则也缺 Lua Acquire 使用的 EXISTS 权限。规则文件只保留可解析 user 行，说明移至 DEPLOYMENT，补 EXISTS、去掉算法已不使用的 HGET/HDEL/HINCRBY/ZCARD。用该文件实际启动受限 Redis，验证 AUTH/SELECT、三 scope 准入、超过 lease TTL 的 SSE 续租、Release/TPM 结算、拒绝及后续恢复。不修改 Lua 或放宽 key 范围。
 
@@ -129,7 +129,6 @@ docs/FINAL_AUDIT.md
 docs/FINAL_CHANGES.md
 docs/FINAL_VALIDATION.md
 docs/PERFORMANCE.md
-docs/PROJECT_SHOWCASE.md
 docs/TESTING.md
 include/Common/TokenBucket.h
 include/Logger/AsyncLogger.h
@@ -158,4 +157,4 @@ src/Server/Server.cpp
 src/ThreadPool/IoThreadPool.cpp
 ```
 
-此轮可确认的无用实现已清理；现有核心链路保持原合同。完成以上验证和发布核对后，项目进入面试准备，不再据“代码更高级”扩展功能或重排结构。
+此轮可确认的无用实现已清理；现有核心链路保持原合同。完成以上验证和发布核对后，项目进入维护阶段，不再据“代码更高级”扩展功能或重排结构。
