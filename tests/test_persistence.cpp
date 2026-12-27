@@ -29,6 +29,24 @@ int main()
     cfg.audit_shutdown_ms = 100;
     {
         Persistence p(cfg);
+        // Direct Save must reject duplicate digests across agents before connecting to MySQL.
+        json invalid = json::parse(R"({"models":[],"agents":[],"upstreams":[
+            {"name":"u","model":"m","base_url":"http://127.0.0.1:1/v1"}]})");
+        for (const auto *id : {"a", "b"})
+        {
+            json key = {{"key_id", id}, {"digest", std::string(64, 'a')}};
+            invalid["agents"].push_back({{"agent_id", id}, {"models", json::array()}, {"keys", {key}}});
+        }
+        long long version = 0;
+        try
+        {
+            p.Save(invalid, 0, version);
+            assert(false);
+        }
+        catch (const std::invalid_argument &e)
+        {
+            assert(std::string(e.what()) == "INVALID_KEY_DIGEST" && version == 0);
+        }
         for (int i = 0; i < 1000; ++i)
             p.Enqueue(Record(RandomId()));
         assert(p.Stats()["audit_queue_size"].get<int>() <= 2);

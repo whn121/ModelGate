@@ -525,6 +525,23 @@ bool LoadConfig(const std::string &p, ModelGateConfig &out, std::string &error)
         return false;
     }
 }
+ModelGateConfig MergeDynamicConfig(const ModelGateConfig &c, const json &d)
+{
+    auto j = ConfigJson(c);
+    for (auto key : {"agents", "models", "upstreams"})
+        if (d.contains(key))
+            j[key] = d[key];
+    if (d.contains("agent_defaults"))
+        j["traffic"]["agent_defaults"] = d["agent_defaults"];
+    for (auto key : {"rpm_limit", "tpm_limit", "max_concurrency"})
+        if (d.contains(key))
+            j["listen"][key] = d[key];
+    ModelGateConfig result;
+    std::string error;
+    if (!ParseConfig(j, result, error))
+        throw std::invalid_argument(error);
+    return result;
+}
 json ConfigJson(const ModelGateConfig &c)
 {
     json u = json::array();

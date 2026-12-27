@@ -1,4 +1,4 @@
-# ModelGate
+﻿# ModelGate
 
 ModelGate 是一个 **C++17 多租户 LLM API 网关**。在线对话和离线评测共用模型服务时，可以单独限制离线任务的并发数和每分钟 Token 额度（TPM），为在线请求留出余量。
 
@@ -55,7 +55,7 @@ bash scripts/test.sh --quick
 | HTTP/1.1 keep-alive | [连接用例](tests/integration_keep_alive.py#L70)覆盖流水线、写侧半关闭和不完整尾包；[SSE 用例](tests/integration_keep_alive.py#L120)验证同步/异步流成功或报错后，仍能在同一连接上发请求。 |
 | 双副本共享 TPM | 两个网关共用[临时 Redis](tests/integration_batch_tpm.py#L15)。[限额断言](tests/integration_batch_tpm.py#L46)对比离线 TPM 上限开关：关闭时在线请求被拒（`TPM_LIMIT`）；开启后离线请求被拒（`BATCH_TPM_LIMIT`），在线返回 `200`。 |
 
-[全量回归](docs/TESTING.md)当前共 **41 项**，在 WSL/GCC Release 下通过（临时 Redis 和 MySQL，Mock 上游）。[本机 llama.cpp 验收](docs/REAL_MODEL_ACCEPTANCE.md)单独验证故障切换、全部上游不可用时返回 `503` 及重启后恢复 `200`，不计入默认套件。
+[全量回归](docs/TESTING.md)当前共 **42 项**，在 WSL/GCC Release 下通过（临时 Redis 和 MySQL，Mock 上游）。[本机 llama.cpp 验收](docs/REAL_MODEL_ACCEPTANCE.md)单独验证故障切换、全部上游不可用时返回 `503` 及重启后恢复 `200`，不计入默认套件。
 
 <a name="构建"></a>
 <a name="构建和试跑"></a>

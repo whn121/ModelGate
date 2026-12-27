@@ -83,6 +83,7 @@ struct ModelGateConfig
 bool LoadConfig(const std::string &, ModelGateConfig &, std::string &);
 bool ParseConfig(const nlohmann::json &, ModelGateConfig &, std::string &);
 bool ValidateConfig(const ModelGateConfig &, std::string &);
+ModelGateConfig MergeDynamicConfig(const ModelGateConfig &, const nlohmann::json &);
 nlohmann::json ConfigJson(const ModelGateConfig &);
 Limits ReadLimits(const nlohmann::json &, Limits defaults = {});
 } // namespace modelgate

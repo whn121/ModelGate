@@ -69,9 +69,11 @@ RPM 速率 L/60 秒，容量 min(L,rpm_burst)，默认 burst=1；TPM 速率 L/60
 
 ## 配置与审计
 
-MySQL control_state.configuration 是动态配置唯一权威，config_history 是历史快照，实体表是同事务投影；请求读 immutable Snapshot，不查实体表。Poll 是最终一致；旧请求留旧快照，节点失联继续 last-known-good，stale 可观察。配置总大小约束在 2MiB 内，为 MySQL 4MiB 单列读取界限留余量。
+MySQL control_state.configuration 是动态配置唯一权威，config_history 同事务保留最近 64 版供回滚。请求读 immutable Snapshot；旧的四张实体投影已停写，不能据此鉴权或做运维判断，见[切换边界](DEPLOYMENT.md#配置投影停写)。Poll 是最终一致；旧请求留旧快照，节点失联继续 last-known-good，stale 可观察。配置总大小约束在 2MiB 内，为 MySQL 4MiB 单列读取界限留余量。
 
 审计请求线程只入有界队列；可选 Spool→WAL fdatasync→Writer MySQL COMMIT→checkpoint rename+目录 fsync→删已提交 segment。主键 request_id 使重放幂等。API 不等待 fsync，未 durable 队列仍可能丢失，队列/WAL 满会计 dropped/full。
+
+`request_audits` 与 `usage_records` 新记录同事务写入，分别按 `request_time` 和 `created_at` 查询。两边独立以 `request_id` 去重，没有外键；历史单边记录、不同时间和 NULL 用量不能靠另一边重建。`usage_attempts` 是派发前写入的逐次意图，一次请求可以有多条，也可能没有最终审计。
 
 ## 停机顺序
 

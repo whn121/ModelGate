@@ -20,23 +20,6 @@ json Dynamic(const ModelGateConfig &c)
             {"tpm_limit", c.tpm_limit},
             {"max_concurrency", c.max_concurrency}};
 }
-ModelGateConfig Merge(const ModelGateConfig &c, const json &d)
-{
-    auto j = ConfigJson(c);
-    for (auto key : {"agents", "models", "upstreams"})
-        if (d.contains(key))
-            j[key] = d[key];
-    if (d.contains("agent_defaults"))
-        j["traffic"]["agent_defaults"] = d["agent_defaults"];
-    for (auto key : {"rpm_limit", "tpm_limit", "max_concurrency"})
-        if (d.contains(key))
-            j["listen"][key] = d[key];
-    ModelGateConfig result;
-    std::string error;
-    if (!ParseConfig(j, result, error))
-        throw std::invalid_argument(error);
-    return result;
-}
 json Redact(json j)
 {
     if (j.is_object())
@@ -94,7 +77,7 @@ ModelGateService::ModelGateService(ModelGateConfig c)
     long long version = 1;
     if (stored.is_object())
     {
-        c = Merge(c, stored.at("configuration"));
+        c = MergeDynamicConfig(c, stored.at("configuration"));
         version = stored.at("version");
     }
     else if (c.mysql.enabled)
@@ -103,7 +86,7 @@ ModelGateService::ModelGateService(ModelGateConfig c)
         if (!persistence_.Save(Dynamic(c), 0, version))
         {
             stored = persistence_.Load();
-            c = Merge(c, stored.at("configuration"));
+            c = MergeDynamicConfig(c, stored.at("configuration"));
             version = stored.at("version");
         }
     }
@@ -250,7 +233,7 @@ void ModelGateService::ConfigLoop()
                         std::lock_guard<std::mutex> g(admin_mutex_);
                         if (authoritative > SnapshotNow()->version)
                         {
-                            auto next = Merge(initial_, stored.at("configuration"));
+                            auto next = MergeDynamicConfig(initial_, stored.at("configuration"));
                             Publish(next, authoritative);
                             auto propagation =
                                 std::max<long long>(0, stored.at("database_time_ms").get<long long>() -
@@ -729,7 +712,7 @@ HttpResponse ModelGateService::Admin(const HttpRequest &r, const std::shared_ptr
                     return Error(405, "METHOD_NOT_ALLOWED");
             }
         }
-        auto next = Merge(initial_, data);
+        auto next = MergeDynamicConfig(initial_, data);
         for (const auto &u : next.upstreams)
             if (!u.api_key_env.empty() && Env(u.api_key_env).empty())
                 return Error(400, "MISSING_UPSTREAM_CREDENTIAL");

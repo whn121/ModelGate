@@ -48,7 +48,7 @@ ACL 示例只包含 Redis 可解析的规则行；Redis 7 的 ACL 文件不接�
 
 ## MySQL
 
-创建数据库和应用用户后，设置 `MIGRATION_USER` 为有迁移权限的用户。新库按序执行，旧卷核对 `schema_migrations` 后只补缺失版本；不要把健康检查成功当作已应用 004/005 的证明：
+创建数据库和应用用户后，设置 `MIGRATION_USER` 为有迁移权限的用户。新库按序执行，旧卷同时核对 `schema_migrations` 和实际表结构、索引后只补缺失版本；不要把健康检查成功当作已应用 004/005 的证明：
 
 ```bash
 mysql -u "$MIGRATION_USER" -p modelgate < migrations/001_modelgate.sql
@@ -60,9 +60,15 @@ mysql -u "$MIGRATION_USER" -p modelgate < migrations/004_task_claims.sql
 mysql -u "$MIGRATION_USER" -p modelgate < migrations/005_client_request_claims.sql
 ```
 
-迁移不包含 DROP，也不会在请求路径自动执行。启用 `mysql.enabled` 并配置连接信息；应用启动时会检查表，数据库不可用时拒绝启动。
+迁移不包含 DROP，也不会在请求路径自动执行。启用 `mysql.enabled` 并配置连接信息；启动需能读取 `control_state`，不会逐表检查。DDL 可逐条提交，001 在建完全部表之前已登记版本。若中断，先核对已建对象与脚本一致，再重跑未完成脚本并复核；`IF NOT EXISTS` 不能修复错误结构。
 
 MySQL 客户端目前没有 TLS 参数，远程连接应走受信专网或安全隧道。
+
+### 配置投影停写
+
+- 本次只换应用，不新增迁移或回填。按 001–005 初始化仍有 **12 张物理表**：7 张应用表（含可选功能）、`schema_migrations` 和 4 张旧投影。新版不再读写 `agents`、`agent_api_keys`、`models`、`upstreams`，新库这四表为空，旧库原行保留但可能过时。全局 Key ID 与摘要唯一由配置校验保证，不靠投影表的唯一键。禁止直接写权威 JSON。
+- 切换前备份并验证恢复；查清报表、巡检、触发器、外部 SQL 和授权依赖，改用脱敏管理 API 或受控快照查询。未确认则不要切换。冻结管理写，排空请求并保留各实例 WAL，统一升级；复核各节点版本、鉴权、审计/用量及声明后再开放。不能混用新旧配置写入方：旧版仍写投影，新版不会同步。
+- 回退到支持 005 的原版前同样冻结写入，确认旧表及权限齐备；先核对当前快照兼容，再通过原控制面保存有效完整配置生成新版本并逐项核验投影。不要把脱敏响应当配置写回，不要回退业务库或删除声明。归档、物理删除是独立变更，不在常规升级内；依赖与回退窗口未关闭时保留原表，缺表会使旧版保存失败。
 
 ### 客户端幂等
 
@@ -137,7 +143,7 @@ TPM 桶容量=tpm、refill=tpm/60秒；单位固定为每 token=60000 credit，�
 
 此版本使用 `:bucket`，旧版本使用 `:counts`。需要所有共享同 prefix 的实例停机统一升级并等旧租约过期（最长 60s），确认旧进程不再运行后启新版本；不混跑，也不自动删除用户 Redis 数据。新桶首用为满，新算法不是旧窗口额度的无缝迁移。可选择新 prefix 明确开启新配额周期，不能在生产以改 prefix 绕过预算。
 
-配置按完整 Dynamic JSON 限制 2MiB，验证阶段额外留约 4KiB envelope 余量；超限写返回 400、版本不推进。已有超大快照须在升级前通过原控制面缩小/回滚，不能静默裁剪。JSON 快照为权威，实体表仅投影；直接改投影不会改变运行配置。
+配置按完整 Dynamic JSON 限制 2MiB，验证阶段额外留约 4KiB envelope 余量；超限写返回 400、版本不推进。已有超大快照须在升级前通过原控制面缩小/回滚，不能静默裁剪。JSON 快照为权威，旧投影不再更新。
 
 Redis Cluster hash tag 仅保证脚本 key 同 slot；当前不支持 MOVED/ASK、Sentinel 自动发现或 Redis/MySQL TLS。Redis 数据丢失/主从切换可能重置桶或丢租约，不提供强一致计费与远端 fencing。
 

@@ -291,86 +291,42 @@ nlohmann::json Persistence::Poll()
 }
 bool Persistence::Save(const json &root, long long expected, long long &version)
 {
-    if (root.dump().size() > MaxDynamicConfigBytes)
+    const auto snapshot = root.dump();
+    if (snapshot.size() > MaxDynamicConfigBytes)
         throw std::invalid_argument("CONFIG_TOO_LARGE");
     if (!config_.mysql.enabled)
     {
         version = expected + 1;
         return true;
     }
+    // Validate the complete snapshot (including global key IDs and digests) even for direct callers.
+    // The legacy SQL projections are neither constraints on nor sources of the live configuration.
+    if (!root.contains("agents") || !root.contains("models") || !root.contains("upstreams"))
+        throw std::invalid_argument("INCOMPLETE_CONFIGURATION");
+    MergeDynamicConfig(config_, root);
     std::lock_guard<std::mutex> g(control_mutex_);
     try
     {
         Execute(control_, "START TRANSACTION");
-        // A singleton row exists before optimistic updates; concurrent bootstrap is serialized by its PK.
-        Execute(control_, "INSERT IGNORE INTO control_state(id,version,configuration) VALUES(1,0,?)",
-                {root.dump()});
+        // Only bootstrap can create version zero. For updates, take the exclusive lock directly:
+        // two duplicate INSERT IGNOREs can otherwise deadlock while upgrading shared locks.
+        if (expected == 0)
+            Execute(control_, "INSERT IGNORE INTO control_state(id,version,configuration) VALUES(1,0,?)",
+                    {snapshot});
         auto r = Execute(control_, "SELECT version FROM control_state WHERE id=1 FOR UPDATE");
         if (r.empty() || std::stoll(r[0][0]) != expected)
         {
             Execute(control_, "ROLLBACK");
             return false;
         }
-        version = expected + 1;
+        const auto next = expected + 1;
         Execute(control_, "UPDATE control_state SET version=?,configuration=? WHERE id=1",
-                {std::to_string(version), root.dump()});
+                {std::to_string(next), snapshot});
         Execute(control_, "INSERT INTO config_history(version,configuration) VALUES(?,?)",
-                {std::to_string(version), root.dump()});
-        auto removeAbsent =
-            [&](const std::string &table, const std::string &field, const std::vector<std::string> &ids)
-        {
-            std::string sql = "DELETE FROM " + table;
-            if (!ids.empty())
-            {
-                sql += " WHERE " + field + " NOT IN (";
-                for (size_t i = 0; i < ids.size(); ++i)
-                    sql += (i ? ",?" : "?");
-                sql += ")";
-            }
-            Execute(control_, sql, ids);
-        };
-        std::vector<std::string> agents, keys, models, upstreams;
-        for (const auto &a : root.at("agents"))
-        {
-            agents.push_back(a.at("agent_id"));
-            for (const auto &k : a.at("keys"))
-                keys.push_back(k.at("key_id"));
-        }
-        for (const auto &m : root.at("models"))
-            models.push_back(m.at("name"));
-        for (const auto &u : root.at("upstreams"))
-            upstreams.push_back(u.at("name"));
-        removeAbsent("agent_api_keys", "key_id", keys);
-        removeAbsent("agents", "agent_id", agents);
-        removeAbsent("models", "model_name", models);
-        removeAbsent("upstreams", "upstream_id", upstreams);
-        for (const auto &a : root.at("agents"))
-        {
-            Execute(control_,
-                    "INSERT INTO agents(agent_id,configuration) VALUES(?,?) ON DUPLICATE KEY UPDATE "
-                    "configuration=VALUES(configuration)",
-                    {a.at("agent_id"), a.dump()});
-            for (const auto &k : a.at("keys"))
-                Execute(control_,
-                        "INSERT INTO agent_api_keys(key_id,agent_id,key_digest,enabled,expires_at) "
-                        "VALUES(?,?,?,?,NULLIF(?,0)) ON DUPLICATE KEY UPDATE "
-                        "agent_id=VALUES(agent_id),key_digest=VALUES(key_digest),enabled=VALUES(enabled),"
-                        "expires_at=VALUES(expires_at)",
-                        {k.at("key_id"), a.at("agent_id"), k.at("digest"),
-                         k.value("enabled", true) ? "1" : "0", std::to_string(k.value("expires_at", 0LL))});
-        }
-        for (const auto &m : root.at("models"))
-            Execute(control_,
-                    "INSERT INTO models(model_name,configuration) VALUES(?,?) ON DUPLICATE KEY UPDATE "
-                    "configuration=VALUES(configuration)",
-                    {m.at("name"), m.dump()});
-        for (const auto &u : root.at("upstreams"))
-            Execute(control_,
-                    "INSERT INTO upstreams(upstream_id,model_name,configuration) VALUES(?,?,?) ON DUPLICATE "
-                    "KEY UPDATE model_name=VALUES(model_name),configuration=VALUES(configuration)",
-                    {u.at("name"), u.at("model"), u.dump()});
-        Execute(control_, "DELETE FROM config_history WHERE version < ?", {std::to_string(version - 63)});
+                {std::to_string(next), snapshot});
+        Execute(control_, "DELETE FROM config_history WHERE version < ?", {std::to_string(next - 63)});
         Execute(control_, "COMMIT");
+        version = next;
         return true;
     }
     catch (...)

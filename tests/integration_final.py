@@ -132,9 +132,12 @@ def main():
                 gate,p=proc.gate(cfg,'reloaded')
                 assert admin('status')[1]['version']==db_version
                 assert call(p,body=chat())[0]==200
-                # Rollback creates a new version and coherent projections.
+                # Rollback creates a new version with the original models in both snapshots.
                 assert admin('config/rollback','POST',{'version':1})[0]==200
-                assert db['sql']("USE modelgate; SELECT COUNT(*) FROM models WHERE model_name LIKE 'large%'")=='0'
+                assert db['sql']("USE modelgate; SELECT c.version,h.configuration=c.configuration,"
+                                 "c.configuration->'$.models'=v.configuration->'$.models' "
+                                 "FROM control_state c JOIN config_history h ON h.version=c.version "
+                                 "JOIN config_history v ON v.version=1 WHERE c.id=1")==f'{db_version+1}\t1\t1'
                 status,h,_=call(p,body=chat());assert status==200
                 rid=h['X-Request-Id']
                 eventually(lambda:rid in (Path(tmp)/'runtime.log').read_text())
@@ -145,7 +148,7 @@ def main():
                 assert 'modelgate_usage_tokens_total ' in metrics
                 assert 'modelgate_requests_with_usage_total ' in metrics
                 eventually(lambda:db['sql']("USE modelgate; SELECT COUNT(*) FROM request_audits WHERE request_id='"+rid+"'")=='1')
-                print('2MiB accumulated config cap: rejected version unchanged; restart+rollback projections; request_id log/audit linkage: PASS',flush=True)
+                print('2MiB accumulated config cap: rejected version unchanged; restart+rollback snapshots; request_id log/audit linkage: PASS',flush=True)
 
                 # Real Redis TIME crossing the natural-minute boundary, default RPM capacity=1.
                 assert admin('config','PUT',{'rpm_limit':100})[0]==200
