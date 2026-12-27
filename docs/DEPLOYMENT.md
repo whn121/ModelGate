@@ -48,16 +48,34 @@ ACL 示例只包含 Redis 可解析的规则行；Redis 7 的 ACL 文件不接�
 
 ## MySQL
 
-创建数据库和应用用户后执行迁移：
+创建数据库和应用用户后，设置 `MIGRATION_USER` 为有迁移权限的用户。新库按序执行，旧卷核对 `schema_migrations` 后只补缺失版本；不要把健康检查成功当作已应用 004/005 的证明：
 
 ```bash
-mysql -u <migration-user> -p modelgate < migrations/001_modelgate.sql
-mysql -u <migration-user> -p modelgate < migrations/002_config_sync_precision.sql
+mysql -u "$MIGRATION_USER" -p modelgate < migrations/001_modelgate.sql
+mysql -u "$MIGRATION_USER" -p modelgate < migrations/002_config_sync_precision.sql
+# 使用量账本需 003；任务关联 v1 还需 004
+mysql -u "$MIGRATION_USER" -p modelgate < migrations/003_usage_attempts.sql
+mysql -u "$MIGRATION_USER" -p modelgate < migrations/004_task_claims.sql
+# 普通 POST 幂等键需 005（独立于任务声明）
+mysql -u "$MIGRATION_USER" -p modelgate < migrations/005_client_request_claims.sql
 ```
 
 迁移不包含 DROP，也不会在请求路径自动执行。启用 `mysql.enabled` 并配置连接信息；应用启动时会检查表，数据库不可用时拒绝启动。
 
 MySQL 客户端目前没有 TLS 参数，远程连接应走受信专网或安全隧道。
+
+### 客户端幂等
+
+[Idempotency-Key 协议](API.md#普通-post-幂等与状态查询可选)要求 `auth.enabled`、`mysql.enabled` 和 [005](../migrations/005_client_request_claims.sql)。新 Compose 卷自动加载，旧卷手动迁移。应用对 `client_request_claims` 只需 SELECT、INSERT，对 `request_audits` 需 SELECT；不要为清理增加应用权限。无键请求不访问新表。建议启用 `audit.usage_ledger` 和每实例独立 WAL 便于对账，二者都不能替代认领。
+
+先升级全部副本和代理，再开放带键流量；旧版本可能忽略该头，不能混跑或回滚后继续接收重发。代理应保留单值头、拒绝歧义并关闭自动重放。所有副本必须使用同一可靠、唯一可写的 InnoDB 数据库，同一鉴权域且不得回收 Agent ID。不要切到丢提交的副本、回滚库快照或在分区时双写；无法保证权威数据连续性时封停带键入口。保证仅限保留期内网关侧至多一次准入与派发，不覆盖上游内部执行、外部代理重发或供应商计费。
+
+- 每进程最多增加一条串行 MySQL 连接，认领必须在调度和额度申请前收到事务提交确认，异常断开不重试。等待连接受排队及请求截止约束；阻塞 SQL 仍受数据库超时限制。每个新键一行，保存 SHA-256 十六进制摘要，不存原键、请求或结果。重复走唯一键冲突及按 ID 的审计查询，不生成新计费记录。限制客户端新键速率并监控数据库容量、锁等待和延迟，尤其是额度拒绝也会留行。
+- `processing_until` 按数据库 UTC 认领时刻加 `traffic.request_timeout_ms`，只影响查询显示，不是接管租约。成功审计与用量同事务写入；异步队列丢失、WAL 未同步或审计已清理时状态可能长期未知，认领仍有效。Redis 租约、短期 seen 键和 WAL 均无权清除认领。用同一 `request_id` 联查声明、`request_audits`、`usage_records`、可选 `usage_attempts` 和上游收据；意图不是收据。
+- 静态 `audit.idempotency_retention_hours`：默认 0 永久保留（`retain_until IS NULL`），或整数 24–8760，写入**新行最早可人工清理时间**，调整不追溯，网关不自动删行也不因过期放行。各副本统一配置，覆盖最长断网重试、排队、审计延迟与人工恢复时间。按每秒新键数 × 保留秒数估算行数（10/s 一天 864,000 行），另计未知记录和清理积压；用 `information_schema.tables` 的数据与索引实际字节校准。
+- 运维只在确认客户端不再重试、无在途执行且已完成对账后，按 `retain_until <= UTC_TIMESTAMP(3)` 索引分批筛选，核对成功审计和用量，按原 `request_id` 小批清理。缺审计、未决、未知或无截止的记录禁止按年龄自动回收。**物理删除后重发等同新请求**，需永久防重时不要清理。磁盘满或 SQL 故障时保持拒绝，不可切换至本地去重。
+
+复验：仓外 Release 构建后运行 `ctest --test-dir "$BUILD" -V -R integration_idempotency`，使用临时 MySQL、Redis、回环上游和断回执代理，不依赖实际模型。
 
 ## 环境变量
 
@@ -154,7 +172,7 @@ Redis Cluster hash tag 仅保证脚本 key 同 slot；当前不支持 MOVED/ASK�
 
 在对应的 `agents[]` 项里设置 `"traffic_class": "batch"`。离线共享上限必须小于总共享并发，实例离线上限必须小于实例 SSE 准入上限。超过实例离线上限返回 `503 BATCH_ADMISSION_LIMIT`，超过 Redis 离线共享上限返回 `429 BATCH_SHARED_LIMIT`。
 
-启用 `audit.usage_ledger` 前，需要先在专用数据库上应用 [迁移 003](../migrations/003_usage_attempts.sql)。该选项要求开启 `mysql.enabled`，不能和 `traffic.retry_http_errors` 同时开启。
+启用 `audit.usage_ledger` 前，需要先在专用数据库上应用 [迁移 003](../migrations/003_usage_attempts.sql)。[任务关联 v1](FIVE.md) 还需 [迁移 004](../migrations/004_task_claims.sql)，旧数据卷需手动应用。该选项要求开启 `mysql.enabled`，不能和 `traffic.retry_http_errors` 同时开启。
 
 ### 用量对账
 

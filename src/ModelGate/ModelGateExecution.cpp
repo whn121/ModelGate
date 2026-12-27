@@ -40,6 +40,10 @@ std::string CommitStream(RequestContext &ctx)
 bool RetryAttempt(RequestContext &ctx, const ModelGateConfig &cfg, std::size_t tried, bool safe, int status,
                   const std::string &retry_after)
 {
+    if (ctx.client_claimed) // One gateway attempt even with retry_http_errors enabled.
+        return false;
+    if (!ctx.task_id.empty() && (!safe || tried > static_cast<std::size_t>(ctx.retries)))
+        return false;
     if (ctx.response_committed || tried >= static_cast<std::size_t>(cfg.retry_attempts) ||
         tried >= cfg.upstreams.size())
         return false;
@@ -91,7 +95,7 @@ struct ModelGateService::AsyncStream : std::enable_shared_from_this<AsyncStream>
     std::shared_ptr<Snapshot> snapshot;
     std::shared_ptr<Lease> lease;
     std::shared_ptr<AdmissionPermit> permit, batch_permit;
-    std::string body;
+    std::string body, pending_header;
     Sink sink, try_sink;
     std::function<void()> done, abort_output;
     std::vector<std::string> tried;
@@ -204,16 +208,27 @@ struct ModelGateService::AsyncStream : std::enable_shared_from_this<AsyncStream>
                     return Cancel();
                 if (std::chrono::steady_clock::now() >= ctx->deadline)
                     return Fail(504, "UPSTREAM_TIMEOUT");
+                if (ctx->claim_conflict)
+                    return Fail(409, "ATTEMPT_CONFLICT");
                 return Fail(503, "USAGE_INTENT_UNAVAILABLE");
             }
             auto self = shared_from_this();
+            const auto submitted = std::chrono::steady_clock::now();
             const bool accepted = service.async_streams_->Submit(
                 *upstream, upstream->served_model.empty() ? body : UpstreamBody(*upstream, body),
                 [self](int, const std::string &)
                 {
                     if (self->Dead() || std::chrono::steady_clock::now() >= self->ctx->deadline)
                         return false;
-                    return self->try_sink(CommitStream(*self->ctx));
+                    auto header = CommitStream(*self->ctx);
+                    if (!self->try_sink(header))
+                    {
+                        // A full shared budget is transient. Retry header and first data as
+                        // one atomic write via the regular curl pause/replay path.
+                        self->ctx->response_committed = false;
+                        self->pending_header = std::move(header);
+                    }
+                    return true;
                 },
                 [self](const char *bytes, std::size_t n)
                 {
@@ -221,13 +236,22 @@ struct ModelGateService::AsyncStream : std::enable_shared_from_this<AsyncStream>
                     if (self->Dead() || std::chrono::steady_clock::now() >= self->ctx->deadline)
                         return Write::Abort;
                     const auto begin = std::chrono::steady_clock::now();
-                    const auto accepted = self->try_sink(Chunk(std::string(bytes, n)));
+                    const auto accepted = self->try_sink(self->pending_header + Chunk(std::string(bytes, n)));
+                    if (accepted && !self->pending_header.empty())
+                    {
+                        self->ctx->response_committed = true;
+                        self->pending_header.clear();
+                    }
                     self->service.response_enqueue_.Observe(
                         std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
                     return accepted ? Write::Accepted : Write::Pause;
                 },
-                [self, name = upstream->name, epoch = upstream->circuit_epoch, now](StreamResult result)
-                { self->Complete(name, epoch, now, std::move(result)); }, ctx,
+                [self, name = upstream->name, epoch = upstream->circuit_epoch, now, submitted](StreamResult result)
+                {
+                    if (self->ctx->TraceEnabled())
+                        self->ctx->Trace("upstream", self->ctx->upstream_attempts, submitted);
+                    self->Complete(name, epoch, now, std::move(result));
+                }, ctx,
                 snapshot->config.response_max_bytes, snapshot->config.slow_client_timeout_ms);
             if (!accepted)
             {
@@ -262,7 +286,17 @@ struct ModelGateService::AsyncStream : std::enable_shared_from_this<AsyncStream>
                 return Fail(504, "UPSTREAM_TIMEOUT");
             if (RetryAttempt(*ctx, snapshot->config, tried.size(), result.safe_retry, result.status,
                              result.retry_after))
-                return Start();
+            {
+                // An intent INSERT can block. Never run it on the sole curl completion worker.
+                auto self = shared_from_this();
+                Task retry;
+                retry.deadline = ctx->deadline;
+                retry.onExpire_ = [self] { self->Fail(504, "UPSTREAM_TIMEOUT"); };
+                retry.run_ = [self] { self->Start(); };
+                if (service.stream_pool_.submit(std::move(retry)) != TaskQueue::PushResult::Success)
+                    return Fail(503, "STREAM_QUEUE_FULL");
+                return;
+            }
             if (result.ok)
             {
                 if (!sink("0\r\n\r\n"))
@@ -378,6 +412,8 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
                 }
                 else if (std::chrono::steady_clock::now() >= ctx->deadline)
                     fail(504, "UPSTREAM_TIMEOUT");
+                else if (ctx->claim_conflict)
+                    fail(409, "ATTEMPT_CONFLICT");
                 else
                     fail(503, "USAGE_INTENT_UNAVAILABLE");
                 return;
@@ -428,6 +464,8 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
                 error = result.error;
                 retry_after = result.retry_after;
             }
+            if (ctx->TraceEnabled())
+                ctx->Trace("upstream", ctx->upstream_attempts, start);
             ObserveUpstream(timing, start);
             FinishAttempt(*ctx, status, safe, ok);
             const bool failure =

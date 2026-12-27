@@ -35,6 +35,7 @@ set(MODELGATE_CORE
     src/ModelGate/UpstreamClient.cpp
     src/ModelGate/ModelGateService.cpp
     src/ModelGate/ModelGateAuthentication.cpp
+    src/ModelGate/DispatchQueue.cpp
     src/ModelGate/ModelGateAdmission.cpp
     src/ModelGate/ModelGateExecution.cpp
     src/ModelGate/ModelGateFinalization.cpp
@@ -64,6 +65,8 @@ target_compile_options(modelgate_core PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(modelgate src/main.cpp)
 target_link_libraries(modelgate PRIVATE modelgate_core)
+install(TARGETS modelgate RUNTIME DESTINATION bin)
+install(DIRECTORY migrations DESTINATION share/modelgate)
 target_compile_options(modelgate PRIVATE -Wall -Wextra -Wpedantic)
 
 option(MODELGATE_TSAN "Enable ThreadSanitizer (separate build)" OFF)
@@ -87,6 +90,17 @@ target_link_libraries(test_http_parser PRIVATE modelgate_core)
 target_compile_options(test_http_parser PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 add_test(NAME http_parser COMMAND test_http_parser)
 
+add_executable(test_dispatch tests/test_dispatch.cpp)
+target_link_libraries(test_dispatch PRIVATE modelgate_core)
+target_compile_options(test_dispatch PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME dispatch COMMAND test_dispatch)
+set_tests_properties(dispatch PROPERTIES TIMEOUT 15)
+
+add_executable(test_send_budget tests/test_send_budget.cpp)
+target_link_libraries(test_send_budget PRIVATE modelgate_core)
+target_compile_options(test_send_budget PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME send_budget COMMAND test_send_budget)
+
 add_executable(test_router tests/test_router.cpp)
 target_link_libraries(test_router PRIVATE modelgate_core)
 target_compile_options(test_router PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
@@ -109,6 +123,7 @@ target_compile_options(test_quota_regression PRIVATE -Wall -Wextra -Wpedantic -U
 add_test(NAME quota_regression COMMAND test_quota_regression)
 add_executable(test_quota_redis tests/test_quota_redis.cpp)
 target_link_libraries(test_quota_redis PRIVATE modelgate_core)
+target_link_options(test_quota_redis PRIVATE -Wl,--wrap=redisGetReplyFromReader)
 target_compile_options(test_quota_redis PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 
 add_executable(test_persistence tests/test_persistence.cpp)
@@ -163,6 +178,14 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(integration_stream_admission PROPERTIES TIMEOUT 30 LABELS "stream;overload")
     add_modelgate_integration(integration_tenant_platform integration_tenant_platform.py)
     set_tests_properties(integration_tenant_platform PROPERTIES TIMEOUT 180 LABELS "redis;mysql;multi_process;ledger")
+    add_modelgate_integration(integration_lease_transition integration_lease_transition.py)
+    set_tests_properties(integration_lease_transition PROPERTIES TIMEOUT 90 LABELS "redis;mysql;multi_process")
+    add_modelgate_integration(integration_five integration_five.py)
+    set_tests_properties(integration_five PROPERTIES TIMEOUT 90 LABELS "redis;mysql;ledger;async")
+    add_modelgate_integration(integration_idempotency integration_idempotency.py)
+    set_tests_properties(integration_idempotency PROPERTIES TIMEOUT 90 LABELS "redis;mysql;multi_process;ledger")
+    add_modelgate_integration(integration_stage_trace integration_stage_trace.py)
+    set_tests_properties(integration_stage_trace PROPERTIES TIMEOUT 90 LABELS "redis;mysql;ledger")
     add_modelgate_integration(integration_quota integration_quota.py)
     add_modelgate_integration(integration_failover integration_failover.py)
     add_modelgate_integration(integration_bind integration_bind.py)

@@ -39,7 +39,7 @@ ModelGate 不做推理。它解决接入层的两个实际问题：离线评测�
 
 ## 2. Token 预留和上游尝试账本
 
-先在专用数据库应用 [迁移 003](../migrations/003_usage_attempts.sql)，再启用 `audit.usage_ledger`。该模式依赖 MySQL，不能和 `retry_http_errors` 同开。启用 WAL 可让终态写入在 WAL 已同步之后支持掉电/进程重启回放；排队但尚未同步的终态仍可能丢失。账本保留以下区别：
+先在专用数据库应用 [迁移 003](../migrations/003_usage_attempts.sql)，再启用 `audit.usage_ledger`。跨层[任务关联 v1](FIVE.md) 另需 [迁移 004](../migrations/004_task_claims.sql)，已有数据卷不会自动升级。该模式依赖 MySQL，不能和 `retry_http_errors` 同开。启用 WAL 可让终态写入在 WAL 已同步之后支持掉电/进程重启回放；排队但尚未同步的终态仍可能丢失。账本保留以下区别：
 
 | 状态 | 含义 | Token 填法 |
 | --- | --- | --- |

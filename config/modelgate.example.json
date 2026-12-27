@@ -103,6 +103,7 @@
     "timeout_seconds": 2
   },
   "audit": {
+    "idempotency_retention_hours": 0,
     "queue": 4096,
     "batch": 64,
     "retries": 3,

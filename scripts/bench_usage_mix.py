@@ -251,6 +251,9 @@ def env_info(pids):
         "disk_free": run(["df", "-h", ROOT]),
         "cpu_ticks_per_second": HZ,
         "profile": options.profile,
+        "rate": options.rate,
+        "stage_trace": options.stage_trace,
+        "smoke": options.smoke,
         "seed": options.seed,
         "seconds": options.seconds,
         "direct_seconds": options.direct_seconds,
@@ -788,9 +791,14 @@ def main():
     ap.add_argument("--binary", type=Path, default=SRC / "build/local-main-release/modelgate")
     ap.add_argument("--profile", action="store_true", help="collect a separate GNU gprofng CPU profile")
     ap.add_argument("--seed", type=int, default=411)
+    ap.add_argument("--rate", type=int, choices=(50, 125), default=125)
+    ap.add_argument("--stage-trace", action="store_true", help="enable request_stage on the private gateway")
+    ap.add_argument("--smoke", action="store_true", help="override durations: 2s direct, 4s gateway; not capacity data")
     ap.add_argument("--seconds", type=int, default=180, choices=[30, 180, 300])
     ap.add_argument("--direct-seconds", type=int, default=30, choices=[10, 30])
     options = ap.parse_args()
+    if options.smoke:
+        options.direct_seconds, options.seconds = 2, 4
     if not {GATE, DEPS, DRIVER, MOCK} <= os.sched_getaffinity(0):
         ap.error("This benchmark requires Linux logical CPUs 0 through 3")
     if not __debug__ or os.geteuid() == 0:
@@ -821,6 +829,7 @@ def main():
     PASS = secrets.token_hex(24)
     KEY_ENV = {**ENV, "MODELGATE_ADMIN_KEY": ADMIN, "MODELGATE_MYSQL_PASSWORD": PASS}
 
+    KEY_ENV["MODELGATE_STAGE_TRACE"] = "1" if options.stage_trace else "0"
     mockport, redisport, gateport = reserve_ports(3)
     pids = {"driver": os.getpid()}
     with ExitStack() as st:
@@ -950,7 +959,7 @@ def main():
         wcheck = reconcile(warm, empty, prior, initial, dd["metrics"])
         out("warmup.summary.json", dict(summary=ws, ledger=wcheck, drain=dd))
         assert all(r["ok"] for r in warm) and dd["zero"] and not wcheck["issues"], (warm, wcheck)
-        rate, seed = 125, options.seed
+        rate, seed = options.rate, options.seed
         row = {"rps": rate, "direct_rps": math.ceil(rate * 1.25), "direct": [], "gate": []}
         label = f"{rate}.{seed}.direct"
         req, stats, _, _ = asyncio.run(measure(mockport, label, row["direct_rps"], seed, pids))

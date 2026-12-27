@@ -26,6 +26,7 @@ Connection::Connection(int afd, std::unique_ptr<Channel> channel, EventLoop* loo
 
 Connection::~Connection()
 {
+    releaseOutput(SIZE_MAX);
     // 如果 finishClose 已经关过，afd_ == -1，避免重复 close
     if (afd_ != -1)
     {
@@ -134,7 +135,7 @@ void Connection::read()
     advanceAfterResponse();
 }
 
-// 解析缓冲里所有完整帧并投递业务任务。
+// 每轮只投递一帧。上一响应排空后，advanceAfterResponse 再处理流水线中的下一帧。
 // 返回 false 表示连接已进入关闭流程（协议错误），调用方应停止继续读。
 bool Connection::drainFrames()
 {
@@ -145,97 +146,97 @@ bool Connection::drainFrames()
         updateReadInterest();
         return true;
     }
-    while (true)
+    ParseResult res = protocol_->parse(inBuffer_);
+
+    if (res == ParseResult::OK)
     {
-        ParseResult res = protocol_->parse(inBuffer_);
-
-        if (res == ParseResult::OK)
+        // 连接已经进入关闭流程，不再接受新的业务请求
+        if (!isConnected())
         {
-            // 连接已经进入关闭流程，不再接受新的业务请求
-            if (!isConnected())
-            {
-                return false;
-            }
-
-            requestDispatched_ = true;
-            // 解析成功，封装任务投递给业务线程池
-            Task task;
-            task.message_ = protocol_->getMessage();  // 取出解析好的请求消息
-
-            if (auto *request = std::any_cast<HttpRequest>(&task.message_))
-            {
-                request->received_at = firstByte_;
-                keepAlive_ = request->keep_alive;
-            }
-            if(taskInitializer_)taskInitializer_(task,peer_address_);
-            auto msg = std::move(task.message_);
-            auto handler = businessHandler_;          // 复制一份，避免成员被并发改
-
-            // 用 weak_ptr 捕获：任务排队期间连接可以正常释放，
-            // 执行时提升失败就跳过，不会把连接寿命拖到任务执行完
-            std::weak_ptr<Connection> weakself = shared_from_this();
-
-            task.run_ = [weakself, msg = std::move(msg), handler = std::move(handler)]()
-            {
-                auto self = weakself.lock();
-                // 对象仍存活, 不代表链接仍允许启动新的业务处理
-                if (!self || !self->isConnected()) return;
-
-                if (handler)
-                {
-                    handler (self, msg);
-                }
-            };
-
-            task.onComplete_ = [weakself]()
-            {
-                if (auto self = weakself.lock())
-                {
-                    self->onTaskComplete();
-                }
-            };
-
-            protocol_->reset();
-            if (!keepAlive_)
-                inBuffer_.moveReadPtr(inBuffer_.getreadable());
-            updateReadInterest();
-            enqueueTask(std::move(task));
-            return true;
-        }
-
-        if (res == ParseResult::ERROR)
-        {
-            // 协议错误：尝试获取协议层预置的错误响应
-            auto errResp = protocol_->getErrorResponse();
-            if (errResp.has_value())
-            {
-                requestDispatched_ = true;
-                protocol_->reset();
-                sendResponse(errResp.value());
-                finishResponse(false);
-            }
-            else
-            {
-                // 协议层没有提供错误响应，直接关闭连接
-                handleClose();
-            }
             return false;
         }
 
-        // NEED_MORE: 普通情况下保留半包, 等待后续数据
-        // 但如果对端已经EOF, 就不可能再收到剩余字节
-        if (peerReadClosed_ && inBuffer_.getreadable() > 0)
+        bindTenant({});
+        requestDispatched_ = true;
+        // 解析成功，封装任务投递给业务线程池
+        Task task;
+        task.message_ = protocol_->getMessage();  // 取出解析好的请求消息
+
+        if (auto *request = std::any_cast<HttpRequest>(&task.message_))
         {
-            LOG_WARN("Connection fd=" + std::to_string(afd_) + " peer EOF with incomplete frame; discarding "
-                     + std::to_string(inBuffer_.getreadable()) + " bytes");
-
-            // 丢弃 EOF 时仍不完整的尾帧。
-            // 前面已经成功解析的完整请求不受影响。
-            inBuffer_.moveReadPtr(inBuffer_.getreadable());
+            request->received_at = firstByte_;
+            keepAlive_ = request->keep_alive;
         }
+        if (taskInitializer_)
+            taskInitializer_(task, peer_address_);
+        auto msg = std::move(task.message_);
+        auto handler = businessHandler_;          // 复制一份，避免成员被并发改
 
+        // 用 weak_ptr 捕获：任务排队期间连接可以正常释放，
+        // 执行时提升失败就跳过，不会把连接寿命拖到任务执行完
+        std::weak_ptr<Connection> weakself = shared_from_this();
+
+        task.run_ = [weakself, msg = std::move(msg), handler = std::move(handler)]()
+        {
+            auto self = weakself.lock();
+            // 对象仍存活, 不代表链接仍允许启动新的业务处理
+            if (!self || !self->isConnected()) return;
+
+            if (handler)
+            {
+                handler(self, msg);
+            }
+        };
+
+        task.onComplete_ = [weakself]()
+        {
+            if (auto self = weakself.lock())
+            {
+                self->onTaskComplete();
+            }
+        };
+
+        protocol_->reset();
+        if (!keepAlive_)
+            inBuffer_.moveReadPtr(inBuffer_.getreadable());
+        updateReadInterest();
+        enqueueTask(std::move(task));
         return true;
     }
+
+    if (res == ParseResult::ERROR)
+    {
+        // 协议错误：尝试获取协议层预置的错误响应
+        auto errResp = protocol_->getErrorResponse();
+        if (errResp.has_value())
+        {
+            bindTenant({});
+            requestDispatched_ = true;
+            protocol_->reset();
+            sendResponse(errResp.value());
+            finishResponse(false);
+        }
+        else
+        {
+            // 协议层没有提供错误响应，直接关闭连接
+            handleClose();
+        }
+        return false;
+    }
+
+    // NEED_MORE: 普通情况下保留半包, 等待后续数据
+    // 但如果对端已经EOF, 就不可能再收到剩余字节
+    if (peerReadClosed_ && inBuffer_.getreadable() > 0)
+    {
+        LOG_WARN("Connection fd=" + std::to_string(afd_) + " peer EOF with incomplete frame; discarding "
+                 + std::to_string(inBuffer_.getreadable()) + " bytes");
+
+        // 丢弃 EOF 时仍不完整的尾帧。
+        // 前面已经成功解析的完整请求不受影响。
+        inBuffer_.moveReadPtr(inBuffer_.getreadable());
+    }
+
+    return true;
 }
 
 // ---------- 写事件处理 ----------
@@ -256,8 +257,7 @@ void Connection::write()
         if (n > 0)
         {
             outBuffer_.moveReadPtr(n);
-            { std::lock_guard<std::mutex> lock(outputMutex_); outstandingBytes_.fetch_sub(static_cast<std::size_t>(n)); }
-            outputCv_.notify_all();   // 发送成功，移动读指针
+            releaseOutput(static_cast<std::size_t>(n));   // 发送成功，移动读指针
 
             updateActiveTime();
         }
@@ -323,6 +323,74 @@ void Connection::sendResponse(const std::any& response)
     sendRaw(std::move(data));
 }
 
+bool Connection::OutputBudget::Level::fits(std::size_t high, std::size_t n)
+{
+    if (paused && bytes <= high / 2)
+        paused = false;
+    if (n > high - bytes)
+        paused = true;
+    return !paused;
+}
+std::string Connection::OutputBudget::metrics()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return "modelgate_send_global_bytes " + std::to_string(global.bytes) +
+           "\nmodelgate_send_global_peak_bytes " + std::to_string(peak) +
+           "\nmodelgate_send_tenant_peak_bytes " + std::to_string(tenantPeak) +
+           "\nmodelgate_send_active_tenants " + std::to_string(tenants.size()) + "\n";
+}
+void Connection::bindTenant(const std::string &tenant)
+{
+    std::lock_guard<std::mutex> lock(budget_->mutex);
+    if (!outstanding_.bytes)
+        tenant_ = tenant;
+}
+// A single mutex protects all three levels. Never call into the event loop or
+// acquire task/send locks while holding it. A trial does not allocate a tenant.
+bool Connection::fitsOutput(std::size_t n)
+{
+    if (!outstanding_.fits(outputHigh_, n))
+        return false;
+    if (!budget_->high)
+        return true;
+    auto it = budget_->tenants.find(tenant_);
+    return (it == budget_->tenants.end() || it->second.fits(budget_->tenantHigh, n)) &&
+           n <= budget_->tenantHigh && budget_->global.fits(budget_->high, n);
+}
+void Connection::reserveOutput(std::size_t n)
+{
+    if (budget_->high)
+    {
+        auto &tenant = budget_->tenants[tenant_];
+        tenant.bytes += n;
+        budget_->global.bytes += n;
+        budget_->peak = std::max(budget_->peak, budget_->global.bytes);
+        budget_->tenantPeak = std::max(budget_->tenantPeak, tenant.bytes);
+    }
+    outstanding_.bytes += n;
+    auto peak = Metrics::conn_max_send_queue_bytes.load();
+    while (outstanding_.bytes > peak &&
+           !Metrics::conn_max_send_queue_bytes.compare_exchange_weak(peak, outstanding_.bytes)) {}
+}
+void Connection::releaseOutput(std::size_t n)
+{
+    {
+        std::lock_guard<std::mutex> lock(budget_->mutex);
+        // Close can race a rejected callback; only the first return owns the bytes.
+        n = std::min(n, outstanding_.bytes);
+        outstanding_.bytes -= n;
+        if (n && budget_->high)
+        {
+            budget_->global.bytes -= n;
+            auto it = budget_->tenants.find(tenant_);
+            it->second.bytes -= n;
+            if (!it->second.bytes)
+                budget_->tenants.erase(it);
+        }
+    }
+    budget_->changed.notify_all();
+}
+
 // 发送已编码的字节：任意线程可调，入队/flush 投递到 IO 线程执行
 bool Connection::sendRaw(std::string data)
 {
@@ -331,9 +399,10 @@ bool Connection::sendRaw(std::string data)
     for(std::size_t pos=0;pos<data.size();) {
         const std::size_t n=std::min<std::size_t>(16384,data.size()-pos);
         {
-            std::unique_lock<std::mutex> lock(outputMutex_);
-            const bool pressured=outstandingBytes_.load()+n>outputHigh_;
-            auto ready=[&]{return !requestAlive() || (pressured ? outstandingBytes_.load()<=outputHigh_/2 : outstandingBytes_.load()+n<=outputHigh_);};
+            std::unique_lock<std::mutex> lock(budget_->mutex);
+            // Low water alone is insufficient when a chunk exceeds half the cap.
+            // Reserve only if the entire chunk still fits after waking.
+            auto ready = [&] { return !requestAlive() || fitsOutput(n); };
             const auto stamp = responseDeadlineNs_.load();
             const auto deadline = stamp
                                       ? std::chrono::steady_clock::time_point(std::chrono::nanoseconds(stamp))
@@ -351,7 +420,7 @@ bool Connection::sendRaw(std::string data)
             {
                 if (!ready())
                     Metrics::conn_send_budget_waits.fetch_add(1, std::memory_order_relaxed);
-                if (!outputCv_.wait_until(
+                if (!budget_->changed.wait_until(
                         lock,
                         std::min(deadline, std::chrono::steady_clock::now() +
                                                std::chrono::milliseconds(outputTimeoutMs_)),
@@ -367,9 +436,7 @@ bool Connection::sendRaw(std::string data)
                 close();
                 return false;
             }
-            auto current=outstandingBytes_.fetch_add(n)+n;
-            auto peak=Metrics::conn_max_send_queue_bytes.load();
-            while(current>peak && !Metrics::conn_max_send_queue_bytes.compare_exchange_weak(peak,current)) {}
+            reserveOutput(n);
         }
         pendingSendCallbacks_.fetch_add(1);
         try {
@@ -380,8 +447,8 @@ bool Connection::sendRaw(std::string data)
                     self->enqueueEncoded(std::move(part));
                 }
             });
-            if(!ok){pendingSendCallbacks_.fetch_sub(1);outstandingBytes_.fetch_sub(n);outputCv_.notify_all();return false;}
-        }catch(...){pendingSendCallbacks_.fetch_sub(1);outstandingBytes_.fetch_sub(n);outputCv_.notify_all();throw;}
+            if(!ok){pendingSendCallbacks_.fetch_sub(1);releaseOutput(n);return false;}
+        }catch(...){pendingSendCallbacks_.fetch_sub(1);releaseOutput(n);throw;}
         pos+=n;
     }
     return isConnected();
@@ -390,18 +457,18 @@ bool Connection::trySendRaw(std::string data)
 {
     const auto n = data.size();
     {
-        std::lock_guard<std::mutex> lock(outputMutex_);
+        std::lock_guard<std::mutex> lock(budget_->mutex);
         if (!requestAlive())
             return false;
         const auto stamp = responseDeadlineNs_.load();
         if (stamp && std::chrono::steady_clock::now() >=
                          std::chrono::steady_clock::time_point(std::chrono::nanoseconds(stamp)))
             return false;
-        if (n > outputHigh_ || outstandingBytes_.load() > outputHigh_ - n)
+        if (!n)
+            return true;
+        if (!fitsOutput(n))
             return false;
-        auto current = outstandingBytes_.fetch_add(n) + n;
-        auto peak = Metrics::conn_max_send_queue_bytes.load();
-        while (current > peak && !Metrics::conn_max_send_queue_bytes.compare_exchange_weak(peak, current)) {}
+        reserveOutput(n);
     }
     pendingSendCallbacks_.fetch_add(1);
     try
@@ -419,13 +486,11 @@ bool Connection::trySendRaw(std::string data)
     catch (...)
     {
         pendingSendCallbacks_.fetch_sub(1);
-        outstandingBytes_.fetch_sub(n);
-        outputCv_.notify_all();
+        releaseOutput(n);
         throw;
     }
     pendingSendCallbacks_.fetch_sub(1);
-    outstandingBytes_.fetch_sub(n);
-    outputCv_.notify_all();
+    releaseOutput(n);
     return false;
 }
 void Connection::finishResponse(bool allow_reuse)
@@ -518,7 +583,7 @@ void Connection::init()
 
 void Connection::setCallBack(std::function<TaskQueue::PushResult(Task&&)> callback)
 {
-    worksumbitcallback_ = std::move(callback);
+    workSubmitCallback_ = std::move(callback);
 }
 
 void Connection::close()
@@ -569,7 +634,7 @@ void Connection::handleClose()
         return;
     }
 
-    outputCv_.notify_all();
+    releaseOutput(SIZE_MAX);
     LOG_INFO("handleClose: fd=" + std::to_string(afd_));
 
     // 优雅关闭写端：告诉对端我们不再发数据
@@ -748,7 +813,7 @@ void Connection::forceCloseOnLoopStop()
     // 强制进入Closing 若已经是closing/Closed, CAS失败, 继续走认领
     State expected = State::Connected;
     state_.compare_exchange_strong (expected, State::Closing);
-    outputCv_.notify_all();
+    releaseOutput(SIZE_MAX);
 
     // 标记待最终关闭：即使之前从未调用过 close()，也要让 finalizeCloseIfPending 认领
     {
@@ -817,7 +882,7 @@ void Connection::enqueueTask(Task task)
     {
         std::lock_guard<std::mutex> lock(taskMutex_);
 
-        if (!isConnected() || !worksumbitcallback_ || taskSchedulingStopped_) return;
+        if (!isConnected() || !workSubmitCallback_ || taskSchedulingStopped_) return;
 
         // 队列满时不接收新的任务, 避免单个链接无限积压
         if (pendingTasks_.size() >= MAX_PENDING_TASKS) 
@@ -848,7 +913,6 @@ void Connection::enqueueTask(Task task)
         LOG_WARN("Connection fd=" + std::to_string(afd_) + " pending task queue full; closing connection");
 
         // 尝试发送一个明确的拥塞错误
-        // sendResponse 内部会检查 isConnected()，若已进入 Closing 则静默丢弃
         try
         {
             const std::string body = "{\"error\":\"SERVER_BUSY_PENDING_QUEUE_FULL\"}";
@@ -857,14 +921,17 @@ void Connection::enqueueTask(Task task)
                     std::to_string(body.size()) +
                     "\r\nConnection: close\r\n\r\n" + body);
         }
-        catch (...) {}
+        catch (...)
+        {
+            // The overload response is best effort; always finish closing the connection.
+        }
         close();
         return;
     }
 
-    if (needSubmit && worksumbitcallback_)
+    if (needSubmit && workSubmitCallback_)
     {
-        const auto result = worksumbitcallback_ (std::move (nextTask));
+        const auto result = workSubmitCallback_ (std::move (nextTask));
         
         if (result != TaskQueue::PushResult::Success)
         {
@@ -923,7 +990,7 @@ void Connection::onTaskComplete()
     // 继续执行下一个业务任务
     if (needSubmit)
     {
-        const auto result = worksumbitcallback_ ? worksumbitcallback_ (std::move (nextTask)) : TaskQueue::PushResult::Stopped;
+        const auto result = workSubmitCallback_ ? workSubmitCallback_ (std::move (nextTask)) : TaskQueue::PushResult::Stopped;
 
         if (result != TaskQueue::PushResult::Success)
         {

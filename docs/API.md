@@ -1,6 +1,6 @@
 # HTTP API
 
-所有接口使用同一个服务端口，无 Web 管理后台。只支持 HTTP/1.0、HTTP/1.1，每连接处理一个请求，响应 `Connection: close`，请求体使用 `Content-Length`。不接受 chunked 上传、重复 Host/Content-Length/Authorization。
+接口共用一个服务端口。`/console` 提供静态控制台，管理 API 仍要求独立鉴权。支持 HTTP/1.0、HTTP/1.1，按连接顺序处理请求，可复用连接。请求体使用 `Content-Length`，不接受 chunked 上传、重复 Host/Content-Length/Authorization/Idempotency-Key 或重复 X-ModelGate-*。可选的[任务关联 v1 与调度语义](FIVE.md)不替代认证。
 
 ## 认证
 
@@ -46,6 +46,26 @@ curl -N -H "Authorization: Bearer $AGENT_KEY" \
 成功响应带 `X-Request-Id`，转发成功时带 `X-ModelGate-Upstream`。SSE 使用 chunked，转发前会要求上游返回 usage；不伪造 usage 或 `[DONE]`。
 
 有 TPM 限制时传 `modelgate_token_budget`。它是准入预留，不是实际 Token 数；网关会在转发前删除该字段，最终按上游 usage 结算。
+
+### 普通 POST 幂等与状态查询（可选）
+
+在第一次 `POST /v1/chat/completions` 就加 `Idempotency-Key: <随机唯一值>`，超时、断连或结果不明时**保留原键和正文**再 POST。仅用于普通 JSON 或 SSE，不与[任务关联 v1](FIVE.md)混用。省略时保持原准入、派发和重试行为；改键或去键就是独立请求，可能再次扣费。先完成[迁移和全副本升级](DEPLOYMENT.md#客户端幂等)。
+
+- 字段名单值、不区分大小写；值去除两侧 HTTP 空白后须匹配 `[A-Za-z0-9_.:-]{1,128}`，区分大小写。空、重复、逗号合并或非法值返回 400。不要放凭据、用户内容或可猜测的业务标识。
+- 每次重新鉴权并检查模型权限。作用域为 Agent ID（不是 API key）、规范 POST 路径（忽略查询串）、键摘要。请求指纹是网关解析后的 JSON 序列化 SHA-256，包含预算、模型、消息、采样、流式选项及其余字段，忽略对象键顺序和多余空白；不做默认值、数值表示或 Unicode 等价折叠。请勿使用重复 JSON 成员。
+- 只有首次成功认领者可进入调度、扣额和派发；即使开启 HTTP 重试，也只允许一次网关尝试（新 HTTP/1.1 连接）。不向上游发送幂等键，只附 `X-ModelGate-Request-Id` 和 `X-ModelGate-Attempt-No: 1`。首次响应格式不变。
+
+后续匹配请求是**状态查询**，不是补发推理。读取 JSON `error.code`；以下三种查询状态带首次 `X-Request-Id`，不回传模型内容或内部错误，不续传 SSE。冲突和依赖错误不披露原 ID。
+
+| HTTP | error.code | 含义 |
+|---|---|---|
+| 409 | `IDEMPOTENCY_PROCESSING` | 已认领且未见终态，仍在处理观察期（含异步落库延迟），不保证进程存活 |
+| 409 | `IDEMPOTENCY_COMPLETED` | 已见网关成功审计；不证明客户端收全或计费已确认 |
+| 409 | `IDEMPOTENCY_UNKNOWN` | 终态非成功，或观察期后仍无审计。请凭原 ID 对账；迟到的成功审计可更新查询结果 |
+| 409 | `IDEMPOTENCY_CONFLICT` | 同一作用域已绑定不同指纹 |
+| 503 | `IDEMPOTENCY_UNAVAILABLE` | 未启用鉴权或 MySQL，认领超时、缺表或 SQL 失败；不降级执行，提交结果可能不明 |
+
+原有解析、授权、预算和模型校验仍优先，失败不保证能查询。认领后即便遇到排队拒绝、429、Redis 回执丢失、上游错误或进程崩溃也不释放键；这可能使一次调用实际派发 **0 次**。不要把 `UNKNOWN`、账本 `pending` 或租约过期视为安全重试新键的依据。
 
 ## 管理 API
 
@@ -142,7 +162,7 @@ data: {"error":{"code":"STREAM_ABORTED_AFTER_BYTES"},"request_id":"..."}
 
 RPM 速率=rpm/60秒，容量=min(rpm,traffic.rpm_burst)，默认 burst=1；TPM 速率=tpm/60秒、容量=tpm。三个 scope 同时检查；拒绝不扣业务额度。不是整分钟重置，也不是严格滑动窗口。RPM 成功准入不退款；TPM 按实际 usage 调整，缺失/失租/未知结果保留预留，超额形成欠账。显式提高 burst 接受更大突发。
 
-接收总时限默认 10s，执行从首字节起计算；超时任务不再调用上游。网络层会关闭超时连接，整个响应发送截止为执行截止加固定 100ms 收尾宽限；已提交 SSE 不保证还能发送错误事件。客户端 FIN 按取消处理，不支持通用半关闭等待响应。
+接收总时限默认 10s，执行从首字节起计算；超时任务不再调用上游。网络层会关闭超时连接，整个响应发送截止为执行截止加固定 100ms 收尾宽限；已提交 SSE 不保证还能发送错误事件。客户端写半关闭（FIN）不取消已完整接收的请求；按序完成响应后关闭，丢弃未收齐的尾帧。
 
 管理写成功表示配置事务完成并发布本实例快照；其他实例 Poll 最终一致。轮换/禁用只影响新请求，旧 SSE 保留快照；DB 失联节点可能继续接受旧 key，以 stale 指标显示。若客户端在写事务中超时，应重新查询版本，不能假定写入没有发生。配置总量 2MiB，超限 400。
 

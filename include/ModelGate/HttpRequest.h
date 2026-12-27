@@ -7,6 +7,7 @@
 struct HttpRequest
 {
     std::chrono::steady_clock::time_point received_at = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point client_deadline = std::chrono::steady_clock::time_point::max();
     std::string peer_address="embedded";
     std::string method;
     std::string path;

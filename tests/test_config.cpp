@@ -104,6 +104,40 @@ int main()
         json["routing"]["policy"] = "unknown";
         assert(!modelgate::ParseConfig(json, cfg, error));
     }
+    {
+        auto json = nlohmann::json::parse(kGood);
+        json["routing"] = {{"policy", "llama_pressure"}, {"require_kv", true}, {"running_weight", 3}};
+        json["traffic"] = {{"dispatch_slots", 2}, {"dispatch_queue", 5}, {"token_fair", true},
+                           {"service_ms", 80}, {"send_tenant_bytes", 32768}, {"send_global_bytes", 65536}};
+        modelgate::ModelGateConfig cfg, copy;
+        assert(modelgate::ParseConfig(json, cfg, error));
+        assert(modelgate::ParseConfig(modelgate::ConfigJson(cfg), copy, error));
+        assert(copy.routing.pressure && copy.routing.require_kv && copy.routing.running_weight == 3);
+        assert(copy.dispatch.fair && copy.dispatch.service_ms == 80 && copy.send_global_bytes == 65536);
+        for (auto key : {"dispatch_slots", "dispatch_queue", "send_global_bytes", "send_tenant_bytes"})
+        {
+            auto invalid = json;
+            invalid["traffic"][key] = 0;
+            assert(!modelgate::ParseConfig(invalid, cfg, error));
+        }
+        json["routing"]["queue_weight"] = 0;
+        assert(!modelgate::ParseConfig(json, cfg, error));
+    }
+    {
+        auto json = nlohmann::json::parse(kGood);
+        modelgate::ModelGateConfig cfg;
+        for (int hours : {0, 24, 8760})
+        {
+            json["audit"]["idempotency_retention_hours"] = hours;
+            assert(modelgate::ParseConfig(json, cfg, error));
+            assert(modelgate::ConfigJson(cfg)["audit"]["idempotency_retention_hours"] == hours);
+        }
+        for (int hours : {-1, 23, 8761})
+        {
+            json["audit"]["idempotency_retention_hours"] = hours;
+            assert(!modelgate::ParseConfig(json, cfg, error));
+        }
+    }
     for (const std::string bad_url : {"http://:", "http://127.0.0.1:/v1",
                                       "http://127.0.0.1:70000/v1",
                                       "http://127.0.0.1:abc/v1"})

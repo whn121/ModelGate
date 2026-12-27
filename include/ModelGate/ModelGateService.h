@@ -1,4 +1,5 @@
 #pragma once
+#include "DispatchQueue.h"
 #include "HttpRequest.h"
 #include "HttpResponse.h"
 #include "ModelGateConfig.h"
@@ -37,7 +38,8 @@ class ModelGateService
     void Process(
         const HttpRequest &, Sink, std::function<void()> done,
         std::function<bool()> alive = [] { return true; },
-        Sink try_sink = {}, std::function<void()> abort_output = {});
+        Sink try_sink = {}, std::function<void()> abort_output = {},
+        std::function<void(const RequestContext &)> bind_output = {});
     HttpResponse Handle(const HttpRequest &); // synchronous embedding entry using the same processor
   private:
     struct Snapshot
@@ -57,6 +59,9 @@ class ModelGateService
     std::atomic<int> batch_admission_inflight_{0};
     std::atomic<unsigned long long> batch_admission_rejected_{0}, batch_shared_rejected_{0};
     WorkThreadPool stream_pool_;
+    std::unique_ptr<DispatchQueue> dispatch_;
+    void Admit(const std::shared_ptr<RequestContext> &, const std::shared_ptr<Snapshot> &, nlohmann::json,
+               Limits, Limits, long long, Sink, Sink, std::function<void()>, std::function<void()>);
     std::unique_ptr<WorkThreadPool> batch_pool_;
     struct AsyncStream;
     class AdmissionPermit;

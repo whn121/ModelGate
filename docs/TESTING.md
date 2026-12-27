@@ -34,6 +34,7 @@ Python 测试优先采用 `MODELGATE_BIN`，其次是 `build/local-main-release/
 | `persistence_queue` | 有界持久化队列；真实数据库 fixture 另验证多行写入幂等及后续子批失败后的整批回滚 |
 | `wal_format` | WAL 格式、损坏与写入边界 |
 | `deadlines` | 请求与排队 deadline、过期/异常回调、池指标隔离和直方图语义 |
+| [`integration_idempotency`](../tests/integration_idempotency.py) | 普通 POST 双副本同键竞争、指纹冲突、租户隔离、缺表、Redis 回执丢失、派发后崩溃与重启、JSON/SSE 状态查询、无键兼容。用临时 MySQL/Redis 和回环上游，列入全量而非 `--quick`。 |
 | `integration_round2` | Redis 连接池、MySQL、WAL 崩溃恢复、配置版本 |
 | `integration_final` | Lua/池截止、自然分钟边界、慢头/body/读端、Retry-After、配置上限/重启/回滚、日志审计关联 |
 | `integration_stream` | SSE/取消/断流，原字节、usage、DONE、Content-Type、行/event 上限与单次 attempt/lease 回收边界 |

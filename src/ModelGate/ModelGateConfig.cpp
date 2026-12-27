@@ -133,6 +133,17 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
         return bad("INVALID_THREAD_COUNT");
     if (c.health_interval_ms < 200 || c.health_interval_ms > 3600000)
         return bad("INVALID_HEALTH_INTERVAL");
+    const auto &d = c.dispatch;
+    if (d.slots < 0 || d.slots > 64 || d.queue < 0 || d.queue > 4096 || d.service_ms < 0 ||
+        d.service_ms > 3600000 || d.aging_ms < 1 || d.aging_ms > 3600000 ||
+        (!d.slots && (d.fair || d.queue || d.service_ms)) || (d.fair && (!d.queue || !c.auth_enabled)))
+        return bad("INVALID_DISPATCH");
+    if ((c.send_global_bytes || c.send_tenant_bytes) &&
+        (c.send_tenant_bytes < 32768 || c.send_global_bytes < c.send_tenant_bytes))
+        return bad("INVALID_SEND_BUDGET");
+    for (int weight : {c.routing.queue_weight, c.routing.running_weight, c.routing.pressure_weight})
+        if (weight < 1 || weight > 1000)
+            return bad("INVALID_ROUTING_WEIGHT");
     if (c.routing.sample_interval_ms < 500 || c.routing.sample_interval_ms > 60000 ||
         c.routing.sample_stale_ms < 2 * c.routing.sample_interval_ms || c.routing.sample_stale_ms > 300000)
         return bad("INVALID_ROUTING_SAMPLE_INTERVAL");
@@ -145,6 +156,9 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
     if (c.batch_tpm_limit < 0 ||
         (c.batch_tpm_limit && (!c.batch_concurrency || c.batch_tpm_limit >= c.tpm_limit)))
         return bad("INVALID_BATCH_TPM_LIMIT");
+    if (c.idempotency_retention_hours != 0 &&
+        (c.idempotency_retention_hours < 24 || c.idempotency_retention_hours > 8760))
+        return bad("INVALID_IDEMPOTENCY_RETENTION");
     if (c.usage_ledger && (!c.mysql.enabled || c.retry_http_errors))
         return bad("USAGE_LEDGER_REQUIRES_MYSQL_AND_SAFE_RETRIES");
     if (c.stream_async && (c.stream_admission_limit == 0 || c.send_high_bytes < 32768))
@@ -230,6 +244,8 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
             if (!id(a.at("agent_id").get<std::string>()) ||
                 !names.insert(a.at("agent_id").get<std::string>()).second || a.value("name", "").size() > 256)
                 return bad("INVALID_AGENT");
+            if (a.value("token_weight", 1) < 1 || a.value("token_weight", 1) > 100)
+                return bad("INVALID_TOKEN_WEIGHT");
             (void)a.value("enabled", true);
             auto cls = a.value("traffic_class", std::string("online"));
             if (cls != "online" && (cls != "batch" || !c.batch_concurrency))
@@ -317,6 +333,10 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
                                                       "request_max_bytes",
                                                       "response_max_bytes",
                                                       "send_high_bytes",
+                                                      "send_tenant_bytes", "send_global_bytes",
+                                                      "dispatch_slots", "dispatch_queue", "service_ms",
+                                                      "aging_ms", "token_weight", "queue_weight",
+                                                      "running_weight", "pressure_weight",
                                                       "retry_attempts",
                                                       "circuit_failures",
                                                       "circuit_open_ms",
@@ -324,6 +344,7 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
                                                       "db",
                                                       "timeout_ms",
                                                       "lease_ms",
+                                                      "idempotency_retention_hours",
                                                       "timeout_seconds",
                                                       "queue",
                                                       "batch",
@@ -376,9 +397,14 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.control_timeout_ms = l.value("control_timeout_ms", c.control_timeout_ms);
         const auto routing = r.value("routing", json::object());
         const auto policy = routing.value("policy", std::string("weighted_round_robin"));
-        if (policy != "weighted_round_robin" && policy != "llama_least_load")
+        if (policy != "weighted_round_robin" && policy != "llama_least_load" && policy != "llama_pressure")
             throw std::invalid_argument("INVALID_ROUTING_POLICY");
-        c.routing.llama_least_load = policy == "llama_least_load";
+        c.routing.pressure = policy == "llama_pressure";
+        c.routing.llama_least_load = policy == "llama_least_load" || c.routing.pressure;
+        c.routing.queue_weight = routing.value("queue_weight", 1);
+        c.routing.running_weight = routing.value("running_weight", 1);
+        c.routing.pressure_weight = routing.value("pressure_weight", 1);
+        c.routing.require_kv = routing.value("require_kv", false);
         c.routing.sample_interval_ms = routing.value("sample_interval_ms", c.routing.sample_interval_ms);
         c.routing.sample_stale_ms = routing.value("sample_stale_ms", c.routing.sample_stale_ms);
         auto sync = r.value("config_sync", json::object());
@@ -404,6 +430,13 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.slow_client_timeout_ms = t.value("slow_client_timeout_ms", c.slow_client_timeout_ms);
         c.request_max_bytes = t.value("request_max_bytes", c.request_max_bytes);
         c.response_max_bytes = t.value("response_max_bytes", c.response_max_bytes);
+        c.dispatch.slots = t.value("dispatch_slots", 0);
+        c.dispatch.queue = t.value("dispatch_queue", 0);
+        c.dispatch.service_ms = t.value("service_ms", 0);
+        c.dispatch.aging_ms = t.value("aging_ms", 500);
+        c.dispatch.fair = t.value("token_fair", false);
+        c.send_global_bytes = t.value("send_global_bytes", 0);
+        c.send_tenant_bytes = t.value("send_tenant_bytes", 0);
         c.send_high_bytes = t.value("send_high_bytes", c.send_high_bytes);
         c.retry_http_errors = t.value("retry_http_errors", false);
         c.retry_attempts = t.value("retry_attempts", c.retry_attempts);
@@ -456,6 +489,7 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.wal.segment_bytes = wal.value("segment_bytes", c.wal.segment_bytes);
         c.wal.max_bytes = wal.value("max_bytes", c.wal.max_bytes);
         c.usage_ledger = audit.value("usage_ledger", c.usage_ledger);
+        c.idempotency_retention_hours = audit.value("idempotency_retention_hours", 0);
         c.audit_queue = audit.value("queue", c.audit_queue);
         c.audit_batch = audit.value("batch", c.audit_batch);
         c.audit_retries = audit.value("retries", c.audit_retries);
@@ -503,6 +537,18 @@ json ConfigJson(const ModelGateConfig &c)
                      {"enabled", v.enabled},
                      {"weight", v.weight},
                      {"served_model", v.served_model}});
+    json routing = {{"policy", c.routing.llama_least_load ? "llama_least_load" : "weighted_round_robin"},
+                    {"sample_interval_ms", c.routing.sample_interval_ms},
+                    {"sample_stale_ms", c.routing.sample_stale_ms}};
+    // Preserve the legacy policy projection; only pressure mode consumes these knobs.
+    if (c.routing.pressure)
+    {
+        routing["policy"] = "llama_pressure";
+        routing["queue_weight"] = c.routing.queue_weight;
+        routing["running_weight"] = c.routing.running_weight;
+        routing["pressure_weight"] = c.routing.pressure_weight;
+        routing["require_kv"] = c.routing.require_kv;
+    }
     return {{"listen",
              {{"host", c.listen_host},
               {"port", c.listen_port},
@@ -533,6 +579,13 @@ json ConfigJson(const ModelGateConfig &c)
               {"request_max_bytes", c.request_max_bytes},
               {"response_max_bytes", c.response_max_bytes},
               {"send_high_bytes", c.send_high_bytes},
+              {"send_global_bytes", c.send_global_bytes},
+              {"send_tenant_bytes", c.send_tenant_bytes},
+              {"dispatch_slots", c.dispatch.slots},
+              {"dispatch_queue", c.dispatch.queue},
+              {"service_ms", c.dispatch.service_ms},
+              {"aging_ms", c.dispatch.aging_ms},
+              {"token_fair", c.dispatch.fair},
               {"retry_http_errors", c.retry_http_errors},
               {"retry_attempts", c.retry_attempts},
               {"circuit_failures", c.circuit_failures},
@@ -542,10 +595,7 @@ json ConfigJson(const ModelGateConfig &c)
                {{"rpm", c.agent_defaults.rpm},
                 {"tpm", c.agent_defaults.tpm},
                 {"concurrency", c.agent_defaults.concurrency}}}}},
-            {"routing",
-             {{"policy", c.routing.llama_least_load ? "llama_least_load" : "weighted_round_robin"},
-              {"sample_interval_ms", c.routing.sample_interval_ms},
-              {"sample_stale_ms", c.routing.sample_stale_ms}}},
+            {"routing", routing},
             {"config_sync", {{"poll_ms", c.config_poll_ms}, {"stale_ms", c.config_stale_ms}}},
             {"logging", {{"path", c.log_path}, {"level", c.log_level}}},
             {"auth",
@@ -586,6 +636,7 @@ json ConfigJson(const ModelGateConfig &c)
                 {"segment_bytes", c.wal.segment_bytes},
                 {"max_bytes", c.wal.max_bytes}}},
               {"usage_ledger", c.usage_ledger},
+              {"idempotency_retention_hours", c.idempotency_retention_hours},
               {"queue", c.audit_queue},
               {"batch", c.audit_batch},
               {"retries", c.audit_retries},

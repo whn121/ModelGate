@@ -81,17 +81,23 @@ int main(int argc, char* argv[])
         runtime.io_threads = std::max(1, cfg.io_threads);
         runtime.work_threads = std::max(1, cfg.work_threads);
         runtime.work_queue = cfg.work_queue;
-        runtime.control_threads=cfg.control_threads;runtime.control_queue=cfg.control_queue;runtime.control_timeout_ms=cfg.control_timeout_ms;runtime.queue_timeout_ms=cfg.queue_timeout_ms;
-        runtime.log_path=cfg.log_path;runtime.log_level=cfg.log_level=="ERROR"?2:cfg.log_level=="WARN"?1:0;
+        runtime.control_threads = cfg.control_threads;
+        runtime.control_queue = cfg.control_queue;
+        runtime.log_path = cfg.log_path;
+        runtime.log_level = cfg.log_level == "ERROR" ? 2 : cfg.log_level == "WARN" ? 1 : 0;
 
         modelgate::ModelGateService service(cfg);
         service.StartHealthChecks();
 
         Server server;
-        service.SetPoolMetrics([&server] { return server.poolMetricsText(); });
+        std::shared_ptr<Connection::OutputBudget> budget;
+        if (cfg.send_global_bytes)
+            budget = std::make_shared<Connection::OutputBudget>(cfg.send_global_bytes, cfg.send_tenant_bytes);
+        service.SetPoolMetrics([&server, budget]
+        { return server.poolMetricsText() + (budget ? budget->metrics() : std::string{}); });
         server.setDrainHandler([&service]{service.Stop();});
         server.setShutdownHandler([&service]{service.BeginStop();});
-        server.setcreator([&cfg](int fd, EventLoop* loop)
+        server.setcreator([&cfg, budget](int fd, EventLoop* loop)
         {
             auto conn = std::make_shared<Connection>(
                 fd, std::make_unique<Channel>(fd), loop,
@@ -103,6 +109,13 @@ int main(int argc, char* argv[])
                     if (auto *request = std::any_cast<HttpRequest>(&task.message_))
                     {
                         request->peer_address = peer;
+                        if (request->header("x-modelgate-version") == "1" &&
+                            request->path.substr(0, request->path.find('?')) == "/v1/chat/completions")
+                        {
+                            long long epoch = 0;
+                            request->client_deadline = modelgate::RequestContext::ClientDeadline(
+                                request->header("x-modelgate-deadline-ms"), epoch);
+                        }
                         task.enqueued = request->received_at;
                         task.control = request->path.rfind("/admin/", 0) == 0 ||
                                        request->path == "/metrics" || request->path == "/healthz";
@@ -110,18 +123,21 @@ int main(int argc, char* argv[])
                     task.deadline =
                         task.enqueued + std::chrono::milliseconds(task.control ? cfg.control_timeout_ms
                                                                                : cfg.queue_timeout_ms);
+                    const auto *request = std::any_cast<HttpRequest>(&task.message_);
+                    auto execution = task.enqueued + std::chrono::milliseconds(cfg.request_timeout_ms);
+                    if (request)
+                        execution = std::min(execution, request->client_deadline);
+                    const bool total_expiry = execution <= task.deadline &&
+                        (cfg.dispatch.slots || (request && request->client_deadline != std::chrono::steady_clock::time_point::max()));
                     if (auto c = weak.lock())
                     {
-                        const auto execution =
-                            task.enqueued + std::chrono::milliseconds(cfg.request_timeout_ms);
                         task.deadline = std::min(task.deadline, execution);
                         // One bounded grace interval permits a small timeout response to flush.
                         c->setResponseDeadline(execution + std::chrono::milliseconds(100));
                     }
-                    const auto *request = std::any_cast<HttpRequest>(&task.message_);
                     const bool keep_alive = request && request->keep_alive;
                     const bool head = request && request->method == "HEAD";
-                    task.onExpire_ = [weak, keep_alive, head]
+                    task.onExpire_ = [weak, keep_alive, head, total_expiry]
                     {
                         if (auto c = weak.lock())
                         {
@@ -129,11 +145,18 @@ int main(int argc, char* argv[])
                             response.status = 503;
                             response.body = "{\"error\":{\"code\":\"QUEUE_TIMEOUT\",\"message\":\"QUEUE_"
                                             "TIMEOUT\",\"type\":\"modelgate_error\"}}";
+                            if (total_expiry)
+                            {
+                                response.status = 504;
+                                response.body = R"({"error":{"code":"REQUEST_DEADLINE","message":"REQUEST_DEADLINE","type":"modelgate_error"}})";
+                            }
                             c->sendRaw(response.serialize(keep_alive, head));
                             c->finishResponse();
                         }
                     };
                 });
+            if (budget)
+                conn->shareOutput(budget);
             conn->configureReceive(cfg.receive_timeout_ms);
             conn->configureOutput(cfg.send_high_bytes,cfg.slow_client_timeout_ms);
             return conn;
@@ -160,7 +183,12 @@ int main(int argc, char* argv[])
                         return c && c->requestAlive();
                     },
                     [conn](const std::string &bytes) { return conn->trySendRaw(bytes); },
-                    [conn] { conn->close(); });
+                    [conn] { conn->close(); },
+                    [conn](const modelgate::RequestContext &ctx)
+                    {
+                        conn->bindTenant(ctx.agent_id);
+                        conn->setResponseDeadline(ctx.deadline + std::chrono::milliseconds(100));
+                    });
             }
             catch (const std::bad_any_cast&)
             {

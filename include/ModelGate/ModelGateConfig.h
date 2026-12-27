@@ -28,7 +28,14 @@ struct ModelGateConfig
     int auth_failures_per_minute = 120, auth_source_capacity = 4096;
     int work_queue = 128, stream_queue = 32, queue_timeout_ms = 2000;
     int batch_threads = 1, batch_admission_limit = 0, batch_concurrency = 0, batch_tpm_limit = 0;
+    struct Dispatch
+    {
+        int slots = 0, queue = 0, service_ms = 0, aging_ms = 500;
+        bool fair = false;
+    } dispatch;
+    int send_global_bytes = 0, send_tenant_bytes = 0;
     bool usage_ledger = false;
+    int idempotency_retention_hours = 0; // Earliest operator GC; zero means retain indefinitely.
     bool stream_async = false; // Opt-in libcurl multi transport.
     int stream_admission_limit = 0; // Per instance, before shared quota; zero disables.
     int health_interval_ms = 3000, rpm_limit = 0, tpm_limit = 0, max_concurrency = 0;
@@ -42,7 +49,9 @@ struct ModelGateConfig
     int retry_attempts = 2, circuit_failures = 3, circuit_open_ms = 5000, half_open_probes = 1;
     struct Routing
     {
-        bool llama_least_load = false;
+        bool llama_least_load = false, pressure = false;
+        int queue_weight = 1, running_weight = 1, pressure_weight = 1;
+        bool require_kv = false;
         int sample_interval_ms = 1000, sample_stale_ms = 5000;
     } routing;
     Limits agent_defaults;

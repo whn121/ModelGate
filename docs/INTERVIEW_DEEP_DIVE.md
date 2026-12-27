@@ -92,7 +92,7 @@
 
 **为什么问 / 考察：** 面试官要知道超时是否只存在配置名里。考察接收和执行时钟。
 
-**当前准确答案：** Connection 从 accept 起有 receive_timeout_ms 总时限，firstByte_ 固定记录首个字节；滴流不刷新总时限。完整解析后 received_at 继承 firstByte_，排队/请求执行也计入接收消耗。responseDeadlineNs 控制待发送数据，IO 每 100ms 扫描且写回调检查。peer FIN 被视为取消，客户端 shutdown(SHUT_WR) 后继续收响应的通用半关闭用法不支持。
+**当前准确答案：** Connection 从 accept 起有 receive_timeout_ms 总时限，firstByte_ 固定记录首个字节；滴流不刷新总时限。完整解析后 received_at 继承 firstByte_，排队/请求执行也计入接收消耗。responseDeadlineNs 控制待发送数据，IO 每 100ms 扫描且写回调检查。客户端 `shutdown(SHUT_WR)` 后仍可读完已收齐请求的响应；不完整的尾帧在 EOF 时丢弃。复用连接的后续接收时限从上一响应排空、恢复读时重新计算。
 
 **源码入口：** `src/Net/Connection.cpp read/timedOut/drainFrames；src/Reactor/EventLoop.cpp setTimer/checkIdleConnections；src/main.cpp`。
 
@@ -112,7 +112,7 @@
 
 **四层追问：** 多个取消源同时到达谁写终态 → 普通成员何时安全发布 → CAS 赢后抛异常意味着什么 → 为什么不能用 CAS 宣称 exactly-once 计费。
 
-**局限与下一步：** 内存分配失败等不是完整可恢复路径；状态枚举不是强制所有合法转换的框架。扩大规模需要明确业务 idempotency key 和 attempt 账本，不能靠加更多 enum。
+**局限与下一步：** 内存分配失败等不是完整可恢复路径；状态枚举不是强制所有合法转换的框架。跨 POST 防重由 `Persistence::ClaimClientRequest` 负责，不是 `Finish` 或 attempt 账本的职责。
 
 **实现与验证状态：** Finish 单测、重复 Release、断连和审计唯一行验证；非任意异常下的形式证明。
 
@@ -266,7 +266,7 @@
 
 **四层追问：** 同一个 ID 32 个线程同时拿怎样 → 活 key 为什么不作为释放 tombstone → 60 秒以后请求 ID 复用怎样 → 上游超时重发是否天然去重。
 
-**局限与下一步：** 跨窗口/重启不承诺永久请求幂等；额度扣减与业务幂等不同。长期去重应由客户业务 idempotency key 和持久记录承担。
+**局限与下一步：** 跨窗口/重启不承诺永久请求幂等；额度扣减与业务幂等不同。普通 POST 可另用 [Idempotency-Key](API.md#普通-post-幂等与状态查询可选) 和 MySQL 持久声明防重，租约过期不释放声明。
 
 **实现与验证状态：** 串行/并发重复、释放后重复、老 ID 不删新租约验证；随机碰撞概率不是数学不可能。
 
@@ -302,7 +302,7 @@
 
 **为什么问 / 考察：** 面试官关心重复推理和扣费。考察“没收到响应”和“没执行”的区别。
 
-**当前准确答案：** 默认只对 curl DNS/无法 connect 等连接前安全错误换未试过的上游；reset/timeout 不自动重发。retry_http_errors 默认 false，打开后 429/5xx 才可能被重试，存在重复推理费用。合法数字/HTTP-date Retry-After 透传且禁止透明重试，不在 worker 内 sleep；SSE committed 后绝不重试，总 attempt 都用原 deadline。
+**当前准确答案：** 普通 POST 带 `Idempotency-Key` 时仅允许一次尝试。无键时，默认只对 curl DNS/无法 connect 等连接前安全错误换未试过的上游；reset/timeout 不自动重发。retry_http_errors 默认 false，打开后 429/5xx 才可能被重试，存在重复推理费用。合法数字/HTTP-date Retry-After 透传且禁止透明重试，不在 worker 内 sleep；SSE committed 后绝不重试，总 attempt 都用原 deadline。
 
 **源码入口：** `UpstreamClient.cpp Safe/Header/Complete/Stream；ModelGateService.cpp Execute`。
 

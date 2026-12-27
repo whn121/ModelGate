@@ -59,6 +59,8 @@ Persistence::~Persistence()
     DisconnectAudit();
     if (poll_)
         mysql_close(poll_);
+    if (claims_)
+        mysql_close(claims_);
     for (auto &slot : ledger_slots_)
         if (slot.connection)
             mysql_close(slot.connection);
@@ -95,7 +97,7 @@ bool Persistence::Connect(MYSQL *&db)
     return true;
 }
 Persistence::Rows Persistence::Execute(MYSQL *&db, const std::string &sql,
-                                       const std::vector<std::string> &params)
+                                       const std::vector<std::string> &params, bool *duplicate)
 {
     if (!Connect(db))
         throw std::runtime_error("MYSQL_UNAVAILABLE");
@@ -171,7 +173,14 @@ Persistence::Rows Persistence::Execute(MYSQL *&db, const std::string &sql,
     if (!binds.empty() && mysql_stmt_bind_param(stmt, binds.data()))
         fail();
     if (mysql_stmt_execute(stmt))
+    {
+        if (duplicate && mysql_stmt_errno(stmt) == 1062)
+        {
+            *duplicate = true;
+            return {};
+        }
         fail();
+    }
     MYSQL_RES *meta = mysql_stmt_result_metadata(stmt);
     if (!meta)
         return {};
@@ -442,15 +451,74 @@ json Persistence::Query(bool usage, long long from, long long to, int limit, int
         throw;
     }
 }
-bool Persistence::BeginUsageAttempt(const RequestContext &ctx, const std::string &upstream, int attempt,
+Persistence::ClaimState Persistence::ClaimClientRequest(const RequestContext &ctx, const std::string &endpoint,
+                                                        const std::string &key_hash, const std::string &fingerprint,
+                                                        std::string &original_id)
+{
+    using Clock = RequestContext::Clock;
+    const auto limit = std::min(ctx.deadline, ctx.start + std::chrono::milliseconds(config_.queue_timeout_ms));
+    std::unique_lock<std::timed_mutex> lock(claims_mutex_, std::defer_lock);
+    if (!config_.mysql.enabled || !lock.try_lock_until(limit) || Clock::now() >= limit)
+        return ClaimState::Unavailable;
+    try
+    {
+        // Only a positively acknowledged INSERT + COMMIT grants permission. Neither
+        // a timed-out claim nor a stale/missing audit ever authorizes a takeover.
+        bool duplicate = false;
+        Execute(claims_, "START TRANSACTION");
+        Execute(claims_, "INSERT INTO client_request_claims(agent_id,endpoint,key_hash,fingerprint,"
+                         "request_id,processing_until,retain_until) VALUES(?,?,?,?,?,"
+                         "TIMESTAMPADD(MICROSECOND,?,UTC_TIMESTAMP(3)),"
+                         "TIMESTAMPADD(HOUR,NULLIF(?,'0'),UTC_TIMESTAMP(3)))",
+                {ctx.agent_id, endpoint, key_hash, fingerprint, ctx.request_id,
+                 std::to_string(1000LL * config_.request_timeout_ms),
+                 std::to_string(config_.idempotency_retention_hours)}, &duplicate);
+        if (!duplicate)
+        {
+            Execute(claims_, "COMMIT");
+            return ClaimState::Owner;
+        }
+        // The audit and any metering updates already commit together (including WAL replay).
+        // Read only bounded metadata, not the prompt, response or audit JSON.
+        auto rows = Execute(claims_, "SELECT c.fingerprint,c.request_id,a.state,"
+                                     "c.processing_until > UTC_TIMESTAMP(3) FROM client_request_claims c "
+                                     "LEFT JOIN request_audits a ON a.request_id=c.request_id "
+                                     "WHERE c.agent_id=? AND c.endpoint=? AND c.key_hash=?",
+                            {ctx.agent_id, endpoint, key_hash});
+        Execute(claims_, "ROLLBACK");
+        if (rows.size() != 1)
+            return ClaimState::Unavailable;
+        const auto &row = rows.front();
+        if (row[0] != fingerprint)
+            return ClaimState::Conflict;
+        if (row[1].size() != 48 || row[1].find_first_not_of("0123456789abcdef") != std::string::npos)
+            return ClaimState::Unavailable;
+        original_id = row[1];
+        if (row[2] == "COMPLETED")
+            return ClaimState::Completed;
+        return row[2].empty() && row[3] == "1" ? ClaimState::Processing : ClaimState::Unknown;
+    }
+    catch (...)
+    {
+        if (claims_)
+            mysql_close(claims_);
+        claims_ = nullptr;
+        return ClaimState::Unavailable;
+    }
+}
+
+bool Persistence::BeginUsageAttempt(RequestContext &ctx, const std::string &upstream, int attempt,
                                     long long reserved)
 {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     const auto limit = std::min(start + std::chrono::milliseconds(config_.queue_timeout_ms), ctx.deadline);
+    Clock::time_point locked;
     LedgerSlot *slot = nullptr;
     {
         std::unique_lock<std::mutex> lock(ledger_mutex_);
+        if (ctx.TraceEnabled())
+            locked = Clock::now();
         if (ledger_ready_.wait_until(lock, limit, [&]
             {
                 const auto free = std::find_if(ledger_slots_.begin(), ledger_slots_.end(),
@@ -468,19 +536,41 @@ bool Persistence::BeginUsageAttempt(const RequestContext &ctx, const std::string
     const bool expired = !slot || acquired >= limit;
     if (expired)
         ++ledger_timeouts_;
+    auto db_start = Clock::time_point::max();
+    Clock::time_point db_end;
     bool persisted = false;
     if (slot)
     {
-        auto db_start = Clock::time_point::max();
         try
         {
             if (!expired && ctx.LeaseAlive() && ctx.client_alive())
             {
                 db_start = Clock::now();
+                const bool claim = attempt == 1 && !ctx.task_id.empty();
+                if (claim)
+                {
+                    Execute(slot->connection, "START TRANSACTION");
+                    try
+                    {
+                        Execute(slot->connection,
+                                "INSERT INTO task_claims(agent_id,task_id,client_attempt_id,request_id,"
+                                "deadline_ms,retries,token_budget) VALUES(?,?,?,?,?,?,?)",
+                                {ctx.agent_id, ctx.task_id, ctx.client_attempt_id, ctx.request_id,
+                                 std::to_string(ctx.deadline_ms), std::to_string(ctx.retries),
+                                 std::to_string(reserved)});
+                    }
+                    catch (const std::runtime_error &error)
+                    {
+                        ctx.claim_conflict = std::string(error.what()) == "MYSQL_QUERY_FAILED_1062";
+                        throw; // Closing this connection rolls back any open transaction.
+                    }
+                }
                 Execute(slot->connection, "INSERT INTO usage_attempts(request_id,attempt_no,agent_id,model,upstream_id,"
                                           "traffic_class,reserved_tokens,started_at) VALUES(?,?,?,?,?,?,?,?)",
                         {ctx.request_id, std::to_string(attempt), ctx.agent_id, ctx.model, upstream,
                          ctx.batch ? "batch" : "online", std::to_string(reserved), std::to_string(UnixMillis())});
+                if (claim)
+                    Execute(slot->connection, "COMMIT");
                 persisted = true;
             }
         }
@@ -494,7 +584,10 @@ bool Persistence::BeginUsageAttempt(const RequestContext &ctx, const std::string
             }
         }
         if (db_start != Clock::time_point::max())
-            ledger_db_.Observe(std::chrono::duration<double>(Clock::now() - db_start).count());
+        {
+            db_end = Clock::now();
+            ledger_db_.Observe(std::chrono::duration<double>(db_end - db_start).count());
+        }
         {
             std::lock_guard<std::mutex> lock(ledger_mutex_);
             slot->busy = false;
@@ -505,6 +598,13 @@ bool Persistence::BeginUsageAttempt(const RequestContext &ctx, const std::string
     if (!persisted)
         ++ledger_failed_;
     ledger_latency_.Observe(std::chrono::duration<double>(Clock::now() - start).count());
+    if (ctx.TraceEnabled())
+    {
+        ctx.Trace("intent_mutex", attempt, start, locked);
+        ctx.Trace("intent_pool", attempt, locked, acquired);
+        if (db_start != Clock::time_point::max())
+            ctx.Trace("intent_sql", attempt, db_start, db_end);
+    }
     return persisted;
 }
 json Persistence::UsageSummary(const std::string &upstream, long long from, long long to)

@@ -1,7 +1,5 @@
 """Final regression: real Redis/MySQL, marked mock inference, socket-visible behavior."""
-from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
-from email.utils import formatdate
 import copy
 import json
 import os

@@ -1,4 +1,7 @@
 #include "RequestContext.h"
+#include "Logger/AsyncLogger.h"
+#include <algorithm>
+#include <charconv>
 #include <cstdlib>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -21,6 +24,46 @@ std::string Hex(const unsigned char *b, std::size_t n)
     return s;
 }
 } // namespace
+RequestContext::Clock::time_point RequestContext::ClientDeadline(const std::string &value, long long &epoch_ms)
+{
+    epoch_ms = 0;
+    if (value.empty() || value.size() > 13 || value[0] == '0' ||
+        value.find_first_not_of("0123456789") != std::string::npos)
+        return Clock::time_point::max();
+    std::from_chars(value.data(), value.data() + value.size(), epoch_ms);
+    // Clamp to the maximum server timeout before converting to nanoseconds.
+    const auto now = Clock::now();
+    return now + std::chrono::milliseconds(std::clamp(epoch_ms - UnixMillis(), 0LL, 3600000LL));
+}
+bool RequestContext::TraceEnabled() noexcept
+{
+    static const bool enabled = []
+    {
+        const char *flag = std::getenv("MODELGATE_STAGE_TRACE");
+        return flag && flag[0] == '1' && flag[1] == '\0' && AsyncLogger::enabled(AsyncLogger::INFO);
+    }();
+    return enabled;
+}
+void RequestContext::Trace(const char *stage, int attempt, Clock::time_point begin,
+                           Clock::time_point end) const noexcept
+{
+    if (!TraceEnabled())
+        return;
+    try
+    {
+        using namespace std::chrono;
+        // Fixed fields only. Never serialize payloads, agent names or upstream URLs.
+        LOG_INFO((nlohmann::json{{"event", "request_stage"}, {"request_id", request_id},
+                                 {"attempt", attempt}, {"stage", stage},
+                                 {"offset_us", duration_cast<microseconds>(begin - start).count()},
+                                 {"duration_us", duration_cast<microseconds>(end - begin).count()}}
+                      .dump()));
+    }
+    catch (...)
+    {
+        // Best effort: trace failure must not change request handling.
+    }
+}
 std::string RandomId()
 {
     unsigned char b[24];

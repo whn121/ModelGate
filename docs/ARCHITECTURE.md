@@ -2,6 +2,8 @@
 
 ModelGate 是独立 C++17 模型 API 网关。推理由外部 llama.cpp/OpenAI-compatible 服务提供；网关不下载权重、不调度 GPU、不编排 Agent。
 
+下图是默认路径。可选 [DispatchQueue、推理压力路由、共享发送预算与任务关联](FIVE.md) 的边界见下文，均不代表模型服务器内部调度。
+
 ```mermaid
 flowchart LR
   A[Agent / API Client] --> N[Acceptor + IO Reactor\nHTTP parser / Connection]
@@ -29,9 +31,11 @@ flowchart LR
 |---|---|
 | main Reactor | accept，分配到 IO loop，信号停机 |
 | IO loop | readv、HTTP 边界、连接/Channel/Buffer、send、超时扫描；不执行 Redis/MySQL/curl |
-| work pool | Process 鉴权/ACL/预算/Acquire；非流式 Execute |
+| work pool | Process 鉴权/ACL/预算；默认继续 Admit、Acquire、非流式 Execute |
+| 可选 DispatchQueue | 队列准入和选取后执行 Admit；调度槽持续至结算，定时线程处理等候超时与取消 |
 | control pool | 管理查询/事务，与普通请求队列隔离；control_timeout_ms 是排队时限 |
-| stream pool | SSE Execute；不在 work pool 等待整个生成过程 |
+| stream pool | 同步 SSE Execute；异步流需要重试时在此重做意图提交 |
+| 可选 curl multi / 完成线程 | 异步流连接、写入尝试与暂停；完成线程处理结果、失败分流和结算 |
 | health / config / lease threads | 独立健康探测、配置轮询、Redis 续租；健康探测自身按上游串行 |
 | spool / writer / logger | WAL fdatasync、MySQL 批量事务、异步日志 |
 
@@ -43,13 +47,15 @@ work、control、stream 是 `WorkThreadPool` 的三个独立实例；`IoThreadPo
 
 `Acceptor::handleAccept → IoThreadPool::submit → Connection::read/drainFrames → HttpProtocol::parse → Task → WorkThreadPool → main.cpp handler → ModelGateService::Process → Authenticate/ACL/token policy → TrafficController::Acquire → Execute → UpstreamRegistry::Pick → UpstreamClient::Complete/Stream → Sink → Connection::sendRaw → runInLoop → Connection::enqueueEncoded → EPOLLOUT/send`。
 
-SSE 的 Process 仍先在 work pool 校验并准入，随后投到 stream pool 的 Execute。Handle 是复用 Process 的同步嵌入入口。
+普通 POST 带 [Idempotency-Key](API.md#普通-post-幂等与状态查询可选) 时，work pool 在鉴权、校验之后，进入 DispatchQueue 或 Admit 之前执行 `Persistence::ClaimClientRequest`（独立 MySQL 连接）。只有新认领提交成功才能继续，且只派发一次；重复请求查询原 ID 的审计状态，不再进入配额、派发和结算路径。启动只读取控制配置，不验证 [005](../migrations/005_client_request_claims.sql) 表；缺表时带键请求返回 503，无键不依赖该表。这与任务关联 v1 在准入后提交 `task_claims` 的事务不同，两种协议不能混用。
+
+SSE 默认在 work pool 校验并准入，随后投到 stream pool 的 Execute。可选调度在校验后、配额前接管；启用异步 SSE 且提供非阻塞输出回调时改走 StartAsyncStream。Handle 是复用 Process 的同步嵌入入口。
 
 请求按解析、鉴权、校验、准入、路由和上游调用推进，不保存无人读取的中间状态枚举。`Finalize` 通过 `RequestContext::Finish` 争取一次性收尾权限，随后根据 HTTP 状态和取消标志记录 COMPLETED/FAILED/CANCELLED/TIMEOUT。计数、Release 和审计只尝试一次。它不是远端 exactly-once，也不代表 socket/审计已经持久完成。
 
 ## 截止、取消与发送
 
-首字节时间在 Connection 保存，完整解析后传入 HttpRequest.received_at；默认 10000ms 接收总时限从连接建立开始，滴流不能刷新。请求执行 deadline=首字节+request_timeout_ms，业务/stream 排队还受 queue_timeout_ms；控制队列受 control_timeout_ms。Redis 使用 poll 驱动非阻塞 hiredis，等待/连接/AUTH/SELECT/回复共用剩余时间。Redis DNS 只在构造时解析，运行时重连用缓存数字地址。
+首字节时间在 Connection 保存，完整解析后传入 HttpRequest.received_at；默认 10000ms 接收总时限首轮从连接建立开始，复用时在上一响应排空、恢复读时重置；滴流不能刷新。请求执行 deadline 默认是首字节加 request_timeout_ms，v1 还受客户端绝对截止约束，业务/stream 排队还受 queue_timeout_ms；控制队列受 control_timeout_ms。Redis 使用 poll 驱动非阻塞 hiredis，等待/连接/AUTH/SELECT/回复共用剩余时间。Redis DNS 只在构造时解析，运行时重连用缓存数字地址。
 
 curl timeout 不超过剩余执行时间。sendRaw 的容量预占覆盖 pending callback、队列和 outBuffer，单块 16KiB，背压等待取绝对发送截止和慢读等待的较小值。整个响应发送截止为执行截止加固定 100ms 收尾宽限，IO 每 100ms 扫描，写回调也检查截止；不是硬实时调度承诺。排队超时不能再进入上游。
 
@@ -69,7 +75,7 @@ MySQL control_state.configuration 是动态配置唯一权威，config_history �
 
 ## 停机顺序
 
-主 loop 返回→摘 Acceptor/监听→IO closeAllConnections→BeginStop→排空 work/control→service.Stop（join health/config/lease、排空 stream、停止审计 spool/writer）→关闭剩余连接/IO 回调屏障→stop/join IO。业务和 stream 排空时 IO 仍存活；不先销毁 loop。TTL 回收崩溃残留租约，持久 WAL 留待重启重放。
+主 loop 返回→摘 Acceptor/监听→IO closeAllConnections→BeginStop→排空 work/control→service.Stop（join health/config/lease/load、停调度、排空 stream/batch、停止异步流、停止审计 spool/writer）→关闭剩余连接/IO 回调屏障→stop/join IO。业务和 stream 排空时 IO 仍存活；不先销毁 loop。TTL 回收崩溃残留租约，持久 WAL 留待重启重放。
 
 
 ## 指标与流观察语义
@@ -107,19 +113,11 @@ Writer 独占最多8个 prepared INSERT 句柄，按完整 SQL（包括行数）
 
 ## 来源与贡献
 
-ModelGate 采用 [MIT 许可](../LICENSE)。网络层沿用并修改自维护者此前编写的 [EchoNet](https://github.com/whn121/EchoNet)，包括 Reactor/epoll、连接管理、缓冲区、线程池、Server 生命周期和信号处理。libcurl、hiredis、MySQL 等是第三方依赖，与这部分源码复用不同。
+ModelGate 采用 [MIT 许可](../LICENSE)。网络层沿用并修改自我此前编写的 [EchoNet](https://github.com/whn121/EchoNet)，包括 Reactor/epoll、连接管理、缓冲区、线程池、Server 生命周期和信号处理。libcurl、hiredis、MySQL 等是第三方依赖，与这部分源码复用不同。
 
 网关层新增 HTTP/1.1 请求解析、OpenAI 兼容非流式调用、模型路由、健康检查与故障摘除、SSE 分块转发、全局 RPM/TPM/并发配额、Prometheus 文本指标及相应配置和测试。旧 Agent 项目的工具治理、审批、任务 lease/reaper、审计链和 MySQL 任务状态机已移除；网关不运行 Agent 业务，也不负责推理。
 
-### 开发与测试分工
-
-| 变更与分工记录 | 开发 | 测试与验收 |
-| --- | --- | --- |
-| Redis 续租故障隔离 `3369863`（[修复记录](https://github.com/whn121/ModelGate/commit/72def1f42a3ad9966a1acb1dd18aeff5be6e2bc7)） | 维护者提出排查目标、约束并实现故障隔离。 | AI 编程助手辅助[补丁测试](GATEWAY_VALIDATION.md#续租和完成队列复核)。 |
-| [逐模型轮询 `72def1f`](https://github.com/whn121/ModelGate/commit/72def1f42a3ad9966a1acb1dd18aeff5be6e2bc7) | 维护者修复逐模型轮询。 | AI 编程助手辅助[路由验收测试](GATEWAY_VALIDATION.md#多模型轮询与真实上游路由复核2026-12-14)。 |
-| [离线 TPM、权重路由、模型名映射和控制台 `639341a`](https://github.com/whn121/ModelGate/commit/639341a47c4b5293b69ad71493682e644af76bd9) | 维护者实现离线 TPM、权重路由、模型名映射和控制台。 | Codex 辅助[测试用例](RELEASE_VALIDATION.md)。 |
-
-上述网关层生产代码由维护者本人编写；AI 编程助手仅辅助部分测试代码与测试脚本，不参与生产代码实现。网络底座沿用并修改自维护者此前编写的 EchoNet，底座分工以 EchoNet 原项目记录为准。Git 历史与测试结果用于核对上述实现和验证范围。
+网关层的实现与验证范围以 Git 历史、源码和测试结果为准；网络底座沿用并修改自我此前编写的 EchoNet，底座分工以 EchoNet 原项目记录为准。
 
 ### 网络层演进
 

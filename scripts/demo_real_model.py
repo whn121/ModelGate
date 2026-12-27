@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Visible real llama.cpp demo. All children and optional databases are isolated and cleaned up."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import http.client
 import json
@@ -24,7 +23,7 @@ def main():
     parser.add_argument('--with-databases', action='store_true', help='start temporary REAL Redis/MySQL and WAL')
     parser.add_argument('--output', type=Path, help='write a credential-free JSON evidence report')
     args = parser.parse_args()
-    binary = Path(os.environ.get('MODELGATE_BIN', ROOT/'build/modelgate')).resolve()
+    binary = support.BIN.resolve()
     llama = Path(os.environ.get('MODELGATE_LLAMA_SERVER', '')).expanduser()
     gguf = Path(os.environ.get('MODELGATE_GGUF', '')).expanduser()
     if not binary.is_file() or not llama.is_file() or not gguf.is_file():

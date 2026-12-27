@@ -9,6 +9,7 @@
 #include "ThreadPool/Task.h"
 #include "Protocol/Protocol.h"      // 只依赖抽象协议, 不依赖 HTTP
 #include <mutex>
+#include <unordered_map>
 #include <condition_variable>
 #include <chrono>
 #include <queue>
@@ -36,6 +37,26 @@ public:
     // 发送已编码的字节，可在业务线程调用。
     // 设计意图：把序列化留在业务线程，IO 线程只做字节搬运与 flush，
     // 避免大响应包在 IO 线程上做 encode 阻塞 epoll。
+    struct OutputBudget
+    {
+        OutputBudget(std::size_t global = 0, std::size_t tenant = 0) : high(global), tenantHigh(tenant) {}
+        struct Level
+        {
+            std::size_t bytes = 0;
+            bool paused = false;
+            bool fits(std::size_t high, std::size_t n);
+        };
+        const std::size_t high, tenantHigh;
+        std::mutex mutex;
+        std::condition_variable changed;
+        Level global;
+        std::unordered_map<std::string, Level> tenants;
+        std::size_t peak = 0, tenantPeak = 0;
+        std::string metrics();
+    };
+    // Configure once before registration; rebind only after the previous response drained.
+    void shareOutput(std::shared_ptr<OutputBudget> budget) { budget_ = std::move(budget); }
+    void bindTenant(const std::string &);
     bool sendRaw(std::string data);
     // All-or-nothing reservation; false with live connection means backpressure.
     bool trySendRaw(std::string data);
@@ -111,7 +132,7 @@ private:
     std::unique_ptr<Channel> channel_;         // 对应的 Channel
     std::function<void(int)> closeCallBack_;   // 关闭回调（通知 EventLoop 清理）
     std::unique_ptr<Protocol> protocol_;       // 协议对象（多态）
-    std::function<TaskQueue::PushResult(Task&&)> worksumbitcallback_; // 将任务投递给工作线程池的回调
+    std::function<TaskQueue::PushResult(Task&&)> workSubmitCallback_; // 将任务投递给工作线程池的回调
     //防止重复关闭
     enum class State
     {
@@ -126,9 +147,12 @@ private:
     // 仅由所属 EventLoop 访问。
     bool peerReadClosed_ = false;
     bool requestDispatched_ = false, responseFinished_ = false, keepAlive_ = false;
-    std::mutex outputMutex_;
-    std::condition_variable outputCv_;
-    std::atomic<std::size_t> outstandingBytes_{0};
+    std::shared_ptr<OutputBudget> budget_ = std::make_shared<OutputBudget>();
+    OutputBudget::Level outstanding_;
+    std::string tenant_;
+    bool fitsOutput(std::size_t);
+    void reserveOutput(std::size_t);
+    void releaseOutput(std::size_t);
     std::size_t outputHigh_=256*1024;
     int outputTimeoutMs_=5000;
     int receiveTimeoutMs_ = 10000;

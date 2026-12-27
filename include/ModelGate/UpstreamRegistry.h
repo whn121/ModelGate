@@ -10,7 +10,7 @@ class UpstreamRegistry
 {
   public:
     explicit UpstreamRegistry(std::vector<UpstreamConfig>, int failures = 3, int open_ms = 5000,
-                              int probes = 1, int load_stale_ms = 0);
+                              int probes = 1, int load_stale_ms = 0, ModelGateConfig::Routing = {});
     std::optional<UpstreamConfig> Pick(const std::string &, const std::vector<std::string> &exclude = {});
     bool HasModel(const std::string &) const;
     std::vector<std::string> Models() const;
@@ -34,6 +34,12 @@ class UpstreamRegistry
         long long route_credit = 0;
         std::optional<LlamaLoadSample> load;
         unsigned picks_since_sample = 0;
+        struct Reservation
+        {
+            std::uint64_t epoch;
+            std::chrono::steady_clock::time_point picked;
+        };
+        std::unordered_map<std::uint64_t, Reservation> reservations;
         enum
         {
             CLOSED,
@@ -44,6 +50,8 @@ class UpstreamRegistry
     };
     std::vector<Entry> upstreams_;
     mutable std::mutex mutex_;
+    ModelGateConfig::Routing routing_;
+    unsigned long long kv_picks_ = 0, proxy_picks_ = 0;
     int failure_limit_, open_ms_, probes_, load_stale_ms_;
     unsigned long long least_load_picks_ = 0, weighted_fallback_picks_ = 0;
     std::uint64_t recovery_probe_picks_ = 0;

@@ -24,7 +24,11 @@ class Persistence
     bool Save(const nlohmann::json &, long long expected, long long &version);
     nlohmann::json History(long long version);
     nlohmann::json Query(bool usage, long long from, long long to, int limit, int offset);
-    bool BeginUsageAttempt(const RequestContext &, const std::string &upstream, int attempt, long long reserved);
+    enum class ClaimState { Owner, Conflict, Processing, Completed, Unknown, Unavailable };
+    ClaimState ClaimClientRequest(const RequestContext &, const std::string &endpoint,
+                                  const std::string &key_hash, const std::string &fingerprint,
+                                  std::string &original_id);
+    bool BeginUsageAttempt(RequestContext &, const std::string &upstream, int attempt, long long reserved);
     nlohmann::json UsageSummary(const std::string &upstream, long long from, long long to);
     void Enqueue(nlohmann::json);
     void Stop();
@@ -48,7 +52,8 @@ class Persistence
   private:
     using Rows = std::vector<std::vector<std::string>>;
     bool Connect(MYSQL *&);
-    Rows Execute(MYSQL *&, const std::string &, const std::vector<std::string> & = {});
+    Rows Execute(MYSQL *&, const std::string &, const std::vector<std::string> & = {},
+                 bool *duplicate = nullptr);
     void Writer();
     void Spool();
     void WriteBatch(const std::vector<nlohmann::json> &);
@@ -56,6 +61,8 @@ class Persistence
     ModelGateConfig config_;
     MYSQL *control_ = nullptr;
     MYSQL *audit_ = nullptr;
+    MYSQL *claims_ = nullptr;
+    std::timed_mutex claims_mutex_;
     struct LedgerSlot
     {
         MYSQL *connection = nullptr;

@@ -108,6 +108,8 @@ ModelGateService::ModelGateService(ModelGateConfig c)
         }
     }
     Publish(c, version);
+    if (initial_.dispatch.slots)
+        dispatch_ = std::make_unique<DispatchQueue>(initial_.dispatch);
     if (initial_.stream_async)
         async_streams_ = std::make_unique<AsyncUpstreamStreams>();
 }
@@ -130,7 +132,7 @@ void ModelGateService::Publish(const ModelGateConfig &c, long long v)
     else
         s->router = std::make_shared<UpstreamRegistry>(
             c.upstreams, c.circuit_failures, c.circuit_open_ms, c.half_open_probes,
-            c.routing.llama_least_load ? c.routing.sample_stale_ms : 0);
+            c.routing.llama_least_load ? c.routing.sample_stale_ms : 0, c.routing);
     for (std::size_t a = 0; a < c.agents.size(); ++a)
         for (std::size_t k = 0; k < c.agents[a]["keys"].size(); ++k)
             s->key_index.emplace(c.agents[a]["keys"][k].at("digest").get<std::string>(),
@@ -163,6 +165,8 @@ void ModelGateService::Stop()
         lease_thread_.join();
     if (load_thread_.joinable())
         load_thread_.join();
+    if (dispatch_)
+        dispatch_->Stop();
     stream_pool_.stop();
     if (batch_pool_)
         batch_pool_->stop();
@@ -357,6 +361,8 @@ std::string ModelGateService::MetricsText()
          "# TYPE modelgate_pool_wait_seconds histogram\n# TYPE modelgate_pool_execution_seconds histogram\n";
     if (pool_metrics_)
         o << pool_metrics_();
+    if (dispatch_)
+        o << dispatch_->Metrics();
     o << stream_pool_.metricsText();
     if (batch_pool_)
         o << batch_pool_->metricsText();

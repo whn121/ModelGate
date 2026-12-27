@@ -14,6 +14,14 @@ long long UnixMillis();
 struct RequestContext
 {
     std::string request_id = RandomId(), agent_id, model, upstream_id;
+    std::string task_id, client_attempt_id;
+    long long deadline_ms = 0;
+    int retries = 0;
+    bool claim_conflict = false;
+    bool client_claimed = false;
+    bool dispatched = false;
+    long long estimate = 0, dispatch_order = 0;
+    int token_weight = 1;
     bool batch = false, keep_alive = false;
     bool stream = false, response_committed = false;
     int upstream_attempts = 0;
@@ -26,6 +34,11 @@ struct RequestContext
     std::function<bool()> client_alive;
     nlohmann::json usage = nullptr;
     nlohmann::json metered_attempts = nullptr;
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point ClientDeadline(const std::string &, long long &epoch_ms);
+    static bool TraceEnabled() noexcept;
+    void Trace(const char *stage, int attempt, Clock::time_point begin,
+               Clock::time_point end = Clock::now()) const noexcept;
     bool LeaseAlive() const
     {
         const auto until = lease_until_ns.load();

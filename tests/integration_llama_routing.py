@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 
-from support import ADMIN, Processes, call, chat, config, eventually
+from support import ADMIN, Processes, call, chat, config
 
 
 class Upstream(BaseHTTPRequestHandler):

@@ -5,6 +5,28 @@
 #include <iostream>
 #include <thread>
 using namespace modelgate;
+
+// Test-only loss at the hiredis/pool boundary. The real Redis instance executed
+// the script, but the caller receives no reply. Never intercept SELECT or retries.
+static thread_local bool drop_acquire_reply;
+extern "C" int __real_redisGetReplyFromReader(redisContext *, void **);
+extern "C" int __wrap_redisGetReplyFromReader(redisContext *context, void **reply)
+{
+    const int rc = __real_redisGetReplyFromReader(context, reply);
+    if (drop_acquire_reply && rc == REDIS_OK && *reply)
+    {
+        auto *r = static_cast<redisReply *>(*reply);
+        if (r->type == REDIS_REPLY_ARRAY && r->elements == 2 && r->element[0]->str &&
+            std::string(r->element[0]->str) == "OK")
+        {
+            drop_acquire_reply = false;
+            freeReplyObject(r);
+            *reply = nullptr;
+            return REDIS_ERR;
+        }
+    }
+    return rc;
+}
 int main()
 {
     const char *port = std::getenv("MODELGATE_TEST_REDIS_PORT");
@@ -32,6 +54,36 @@ int main()
     };
     std::string error;
     std::shared_ptr<Lease> a, b;
+    {
+        auto loss_cfg = cfg;
+        loss_cfg.redis.prefix += "-loss";
+        TrafficController first(loss_cfg), second(loss_cfg);
+        const Limits last_slot{0, 0, 1};
+        const auto lost = ctx(), old = ctx(), current = ctx();
+        drop_acquire_reply = true;
+        assert(!first.Acquire(lost, {}, {}, 0, a, error, last_slot));
+        assert(!drop_acquire_reply && !a && error == "REDIS_UNAVAILABLE");
+        assert(first.Stats()["active_leases"] == 0);
+        auto *reply = command({"GET", loss_cfg.redis.prefix + ":{quota}:lease:" + lost->request_id});
+        assert(reply->str && reply->str == lost->request_id);
+        freeReplyObject(reply);
+        assert(!second.Acquire(lost, {}, {}, 0, b, error, last_slot) && error == "DUPLICATE_LEASE");
+        assert(!second.Acquire(ctx(), {}, {}, 0, b, error, last_slot) && error == "CONCURRENCY_LIMIT");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        assert(first.Acquire(old, {}, {}, 0, a, error, last_slot));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        assert(second.Acquire(current, {}, {}, 0, b, error, last_slot));
+        first.Release(a);
+        first.Release(a);
+        assert(first.Stats()["lease_release_missing_total"] == 1);
+        assert(!first.Acquire(ctx(), {}, {}, 0, a, error, last_slot) && error == "CONCURRENCY_LIMIT");
+        reply = command({"ZRANGE", b->scopes.front() + ":leases", "0", "-1"});
+        assert(reply->elements == 1 && reply->element[0]->str == current->request_id);
+        freeReplyObject(reply);
+        second.Release(b);
+        std::cout << "Lost grant, expired owner, replacement: " << lost->request_id << ' ' << old->request_id
+                  << ' ' << current->request_id << std::endl;
+    }
     // Independent controllers share the same batch and global buckets in Redis.
     auto isolated = cfg;
     isolated.redis.prefix += "-batch";

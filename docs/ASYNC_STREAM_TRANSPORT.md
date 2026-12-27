@@ -7,7 +7,7 @@
 历史受控实验表明，`StreamPermit` 可以让慢 SSE 不占满共享配额，但一条活跃流仍占一个 Stream worker，快 SSE 会在慢流后面排队。这次保留同步基线，新增 opt-in 传输：
 
 - `listen.stream_async` 默认为 `false`。启用需要 `listen.stream_admission_limit > 0`、`traffic.send_high_bytes >= 32768`，以及带异步 DNS 的 libcurl。没有更改普通 JSON 请求执行路径。使用同步 embedding 接口且不提供非阻塞 sink 时仍走旧路径。
-- `ModelGateService::AsyncStream` 持有实例许可和共享租约；每次只允许一个在途上游尝试。同步 Stream pool 仍保留作兼容路径，`stream_threads` / `stream_queue` 不控制异步容量。异步路径的活跃、提交等待和业务收尾一起受实例许可约束。
+- `ModelGateService::AsyncStream` 持有实例许可和共享租约；每次只允许一个在途上游尝试。同步 Stream pool 仍保留作兼容路径，`stream_threads` / `stream_queue` 不控制异步首轮容量；[当前增量](FIVE.md) 将异步重试的阻塞意图提交移入此池。异步路径的活跃、提交等待和业务收尾一起受实例许可约束。
 - `AsyncUpstreamStreams::Impl::Run` 在一个线程管理 curl multi；`Connection::trySendRaw` 整块预留发送预算，失败不排入半个 HTTP chunk。发送饱和返回 `CURL_WRITEFUNC_PAUSE`，恢复时不重复解释同一段 SSE 字节。暂停时约每 20 ms 检查重试，其他状态约每 50 ms 从轮询检查断连、截止与租约；不是按 socket 低水位即时通知。异步上游使用 HTTP/1.1，不声称 HTTP/2 多路复用或零拷贝。
 - `AsyncUpstreamStreams::Impl::Finish` 把可能阻塞的最终写入、共享租约归还和审计入队放在独立收尾线程，不堵传输 owner。收尾线程仍可能成为瓶颈，保留许可直到终态处理完成，不能在高延迟存储下假设吞吐线性扩展。
 - 已提交 SSE 不能换上游。慢读超时会取消该流；过载拒绝、客户端取消和正常结束仍有不同语义。`modelgate_stream_async_active` 统计已挂入 multi 的传输；`modelgate_stream_async_pauses_total` 统计进入暂停的次数；`modelgate_stream_admission_inflight` 包括正在回收的这类请求。不要拿三者相减直接估算排队时间。

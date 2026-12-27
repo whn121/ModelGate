@@ -121,7 +121,7 @@ ParseResult HttpProtocol::parse(Buffer &buffer)
                 return ParseResult::ERROR;
         std::string value = trim(raw_value);
         if (name == "content-length" || name == "host" || name == "authorization" || name == "if-match" ||
-            name == "content-type")
+            name == "content-type" || name == "idempotency-key" || name.rfind("x-modelgate-", 0) == 0)
         {
             if (req.headers.count(name))
                 return ParseResult::ERROR;

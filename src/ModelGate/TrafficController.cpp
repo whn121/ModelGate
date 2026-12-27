@@ -163,7 +163,10 @@ bool TrafficController::Acquire(const std::shared_ptr<RequestContext> &ctx, Limi
         for (auto d : limits)
             args.insert(args.end(),
                         {std::to_string(d.rpm), std::to_string(d.tpm), std::to_string(d.concurrency)});
+        const auto trace_start = ctx->TraceEnabled() ? RequestContext::Clock::now() : RequestContext::Clock::time_point{};
         auto *r = pool_.Command(args, error, ctx->deadline);
+        if (ctx->TraceEnabled())
+            ctx->Trace("redis_admission", 0, trace_start);
         if (!r && error.empty())
             error = "REDIS_UNAVAILABLE";
         else if (r)

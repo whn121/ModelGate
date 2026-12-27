@@ -16,17 +16,9 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(os.environ.get("MODELGATE_BIN", ROOT / "build" / "modelgate"))
-ECHO = Path(__file__).resolve().parents[1] / "scripts" / "echo_upstream.py"
+from support import BIN, ROOT, port as free_port
 
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+ECHO = ROOT / "scripts" / "echo_upstream.py"
 
 
 def wait_port(port, timeout=5.0):

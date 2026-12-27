@@ -11,6 +11,7 @@ struct LlamaLoadSample
     unsigned deferred = 0, processing = 0, slots = 0;
     double context_fraction = 0;
     std::chrono::steady_clock::time_point sampled_at;
+    std::optional<double> kv_fraction{};
 };
 struct UpstreamTimings
 {

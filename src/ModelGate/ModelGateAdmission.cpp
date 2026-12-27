@@ -9,6 +9,26 @@ using json = nlohmann::json;
 
 namespace
 {
+bool TaskHeaders(const HttpRequest &request, RequestContext &ctx)
+{
+    const auto valid = [](const std::string &id)
+    {
+        return !id.empty() && id.size() <= 96 &&
+               id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-") ==
+                   std::string::npos;
+    };
+    const auto deadline = request.header("x-modelgate-deadline-ms");
+    const auto retries = request.header("x-modelgate-retries");
+    ctx.task_id = request.header("x-modelgate-task-id");
+    ctx.client_attempt_id = request.header("x-modelgate-attempt-id");
+    const auto limit = RequestContext::ClientDeadline(deadline, ctx.deadline_ms);
+    if (request.header("x-modelgate-version") != "1" || !valid(ctx.task_id) || !valid(ctx.client_attempt_id) ||
+        retries.size() != 1 || retries[0] < '0' || retries[0] > '8' || !ctx.deadline_ms)
+        return false;
+    ctx.retries = retries[0] - '0';
+    ctx.deadline = std::min({ctx.deadline, request.client_deadline, limit});
+    return true;
+}
 bool ModelEnabled(const ModelGateConfig &c, const std::string &model)
 {
     for (const auto &m : c.models)
@@ -51,7 +71,8 @@ class ModelGateService::AdmissionPermit
 };
 
 void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<void()> done,
-                               std::function<bool()> alive, Sink try_sink, std::function<void()> abort_output)
+                               std::function<bool()> alive, Sink try_sink, std::function<void()> abort_output,
+                               std::function<void(const RequestContext &)> bind_output)
 {
     const auto s = SnapshotNow();
     const auto path = r.path.substr(0, r.path.find('?'));
@@ -158,8 +179,29 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
     auto ctx = std::make_shared<RequestContext>();
     ctx->start = r.received_at;
     ctx->keep_alive = r.keep_alive;
-    ctx->deadline = ctx->start + std::chrono::milliseconds(s->config.request_timeout_ms);
+    ctx->deadline = std::min(r.client_deadline, ctx->start + std::chrono::milliseconds(s->config.request_timeout_ms));
     ctx->client_alive = [this, alive] { return !stopping_ && alive(); };
+    if (ctx->TraceEnabled())
+    {
+        ctx->Trace("queue", 0, ctx->start);
+        // One event per sink, not one per chunk. Acceptance is not delivery to the peer.
+        auto trace_first = [ctx](Sink &target)
+        {
+            if (target)
+                target = [ctx, original = std::move(target), first = true](const std::string &bytes) mutable
+                {
+                    if (!first)
+                        return original(bytes);
+                    first = false;
+                    const auto begin = RequestContext::Clock::now();
+                    const bool accepted = original(bytes);
+                    ctx->Trace(accepted ? "send_enqueue" : "send_refused", ctx->upstream_attempts, begin);
+                    return accepted;
+                };
+        };
+        trace_first(sink);
+        trace_first(try_sink);
+    }
     ++requests_;
     queue_wait_.Observe(std::chrono::duration<double>(std::chrono::steady_clock::now() - ctx->start).count());
     auto reject = [&](int status, const std::string &code)
@@ -266,6 +308,8 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
         return;
     }
     ctx->agent_id = agent.at("agent_id");
+    if (bind_output)
+        bind_output(*ctx);
     ctx->batch = agent.value("traffic_class", std::string("online")) == "batch";
     if (s->config.auth_enabled &&
         std::find(agent["models"].begin(), agent["models"].end(), json(ctx->model)) == agent["models"].end())
@@ -281,6 +325,9 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
     Limits al = ReadLimits(agent.value("limits", json::object()), s->config.agent_defaults), ml;
     if (agent.contains("model_limits") && agent["model_limits"].contains(ctx->model))
         ml = ReadLimits(agent["model_limits"][ctx->model]);
+    const bool keyed = r.headers.count("idempotency-key") != 0;
+    // Fingerprint client semantics before stripping the reservation or applying policy defaults.
+    const std::string fingerprint = keyed ? Digest(body.dump()) : std::string();
     long long budget = 0;
     if (body.contains("modelgate_token_budget"))
     {
@@ -293,6 +340,29 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
         }
         budget = body["modelgate_token_budget"].get<long long>();
         body.erase("modelgate_token_budget");
+    }
+    bool correlated = false;
+    for (auto name : {"x-modelgate-version", "x-modelgate-task-id", "x-modelgate-attempt-id",
+                      "x-modelgate-deadline-ms", "x-modelgate-retries"})
+        correlated |= r.headers.count(name) != 0;
+    if (correlated)
+    {
+        if (!s->config.auth_enabled || !s->config.usage_ledger)
+        {
+            reject(503, "TASK_LEDGER_REQUIRED");
+            return;
+        }
+        if (!TaskHeaders(r, *ctx) || budget == 0 || body.value("n", 1) != 1 ||
+            body.contains("max_tokens") == body.contains("max_completion_tokens"))
+        {
+            reject(400, "INVALID_TASK_CONTRACT");
+            return;
+        }
+        if (RequestContext::Clock::now() >= ctx->deadline)
+        {
+            reject(504, "REQUEST_DEADLINE");
+            return;
+        }
     }
     if ((s->config.tpm_limit > 0 || al.tpm > 0 || ml.tpm > 0) && budget == 0)
     {
@@ -350,6 +420,96 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
             return;
         }
     }
+    if (keyed)
+    {
+        const auto key = r.header("idempotency-key");
+        if (correlated || key.empty() || key.size() > 128 ||
+            key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-") !=
+                std::string::npos)
+        {
+            reject(400, "INVALID_IDEMPOTENCY_KEY");
+            return;
+        }
+        using State = Persistence::ClaimState;
+        std::string original;
+        const auto state = s->config.auth_enabled
+                               ? persistence_.ClaimClientRequest(*ctx, path, Digest(key), fingerprint, original)
+                               : State::Unavailable;
+        if (state != State::Owner)
+        {
+            // A status lookup is not another billable request. Do not Finalize it or
+            // write a second usage record. Only matching, reauthorized callers get the ID.
+            const auto code = state == State::Conflict     ? "IDEMPOTENCY_CONFLICT"
+                              : state == State::Processing ? "IDEMPOTENCY_PROCESSING"
+                              : state == State::Completed  ? "IDEMPOTENCY_COMPLETED"
+                              : state == State::Unknown    ? "IDEMPOTENCY_UNKNOWN"
+                                                           : "IDEMPOTENCY_UNAVAILABLE";
+            ++failed_;
+            auto out = Error(state == State::Unavailable ? 503 : 409, code);
+            out.headers.emplace_back("Cache-Control", "no-store");
+            if (!original.empty())
+                out.headers.emplace_back("X-Request-Id", original);
+            send(std::move(out));
+            return;
+        }
+        ctx->client_claimed = true;
+        const auto now = RequestContext::Clock::now();
+        if (now >= ctx->deadline || now >= ctx->start + std::chrono::milliseconds(s->config.queue_timeout_ms))
+        {
+            if (now >= ctx->deadline)
+                reject(504, "REQUEST_DEADLINE");
+            else
+                reject(503, "QUEUE_TIMEOUT");
+            return;
+        }
+    }
+    if (!dispatch_)
+    {
+        Admit(ctx, s, std::move(body), al, ml, budget, std::move(sink), std::move(try_sink),
+              std::move(done), std::move(abort_output));
+        return;
+    }
+    ctx->estimate = budget ? budget : std::min(1000000000LL, body.value("max_completion_tokens",
+                    body.value("max_tokens", 128LL)) * body.value("n", 1LL) + static_cast<long long>(r.body.size() / 4));
+    ctx->token_weight = agent.value("token_weight", 1);
+    auto expires = std::min(ctx->deadline, ctx->start + std::chrono::milliseconds(s->config.queue_timeout_ms));
+    auto expire = [this, ctx, sink, done]
+    {
+        ctx->cancelled = !ctx->client_alive();
+        const int status = ctx->cancelled ? 499 : RequestContext::Clock::now() >= ctx->deadline ? 504 : 503;
+        const char *code = status == 499 ? "REQUEST_CANCELLED" : status == 504 ? "REQUEST_DEADLINE" : "QUEUE_TIMEOUT";
+        Finalize(ctx, nullptr, status, code);
+        if (!ctx->cancelled)
+        {
+            auto out = Error(status, code);
+            out.headers.emplace_back("X-Request-Id", ctx->request_id);
+            sink(out.serialize(ctx->keep_alive));
+        }
+        done();
+    };
+    auto run = [this, ctx, s, body = std::move(body), al, ml, budget, sink, try_sink, done, abort_output]() mutable
+    {
+        Admit(ctx, s, std::move(body), al, ml, budget, sink, try_sink, done, abort_output);
+    };
+    if (const auto *error = dispatch_->Submit({ctx, expires, std::move(run), std::move(expire)}))
+        reject(RequestContext::Clock::now() >= ctx->deadline ? 504 : 503, error);
+}
+void ModelGateService::Admit(const std::shared_ptr<RequestContext> &ctx, const std::shared_ptr<Snapshot> &s,
+                             json body, Limits al, Limits ml, long long budget, Sink sink, Sink try_sink,
+                             std::function<void()> done, std::function<void()> abort_output)
+{
+    auto send = [&](HttpResponse out)
+    {
+        sink(out.serialize(ctx->keep_alive));
+        done();
+    };
+    auto reject = [&](int status, const std::string &code)
+    {
+        Finalize(ctx, nullptr, status, code);
+        auto out = Error(status, code);
+        out.headers.emplace_back("X-Request-Id", ctx->request_id);
+        send(out);
+    };
     std::shared_ptr<AdmissionPermit> stream_permit, batch_permit;
     if (ctx->batch)
     {
@@ -415,9 +575,12 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
             std::min(ctx->deadline, ctx->start + std::chrono::milliseconds(s->config.queue_timeout_ms));
         task.onExpire_ = [this, ctx, lease, sink, done]
         {
+            const bool expired = RequestContext::Clock::now() >= ctx->deadline;
+            const int status = expired ? 504 : 503;
+            const char *code = expired ? "REQUEST_DEADLINE" : "QUEUE_TIMEOUT";
             try
             {
-                auto out = Error(503, "QUEUE_TIMEOUT");
+                auto out = Error(status, code);
                 out.headers.emplace_back("X-Request-Id", ctx->request_id);
                 sink(out.serialize(ctx->keep_alive));
                 done();
@@ -425,7 +588,7 @@ void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<vo
             catch (...)
             {
             }
-            Finalize(ctx, lease, 503, "QUEUE_TIMEOUT");
+            Finalize(ctx, lease, status, code);
         };
         task.run_ = [this, ctx, s, lease, body = body.dump(), sink, done, abort_output]
         { Execute(ctx, s, lease, body, sink, done, abort_output); };

@@ -9,8 +9,9 @@ namespace
 constexpr std::uint64_t kProbeBit = 1;
 }
 
-UpstreamRegistry::UpstreamRegistry(std::vector<UpstreamConfig> u, int f, int ms, int p, int load_stale_ms)
-    : failure_limit_(f), open_ms_(ms), probes_(p), load_stale_ms_(load_stale_ms)
+UpstreamRegistry::UpstreamRegistry(std::vector<UpstreamConfig> u, int f, int ms, int p, int load_stale_ms,
+                                   ModelGateConfig::Routing routing)
+    : routing_(routing), failure_limit_(f), open_ms_(ms), probes_(p), load_stale_ms_(load_stale_ms)
 {
     for (auto &v : u)
     {
@@ -64,13 +65,21 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
             weighted = &e;
         if (!all_fresh)
             continue;
-        if (!e.load || now - e.load->sampled_at >= std::chrono::milliseconds(load_stale_ms_))
+        if (!e.load || (routing_.pressure && routing_.require_kv && !e.load->kv_fraction) ||
+            now - e.load->sampled_at >= std::chrono::milliseconds(load_stale_ms_))
         {
             all_fresh = false;
             continue;
         }
         const auto &load = *e.load;
-        const double score =
+        // Reserve picks since scrape start. Older live requests may already be in the
+        // processing/deferred gauges; take the maximum rather than charging them twice.
+        const auto queued = static_cast<double>(load.deferred);
+        const auto older = routing_.pressure ? e.reservations.size() - e.picks_since_sample : 0;
+        const auto running = std::max<double>(load.processing, static_cast<double>(older) - queued);
+        const double score = routing_.pressure ?
+            (routing_.queue_weight * queued + routing_.running_weight * (running + e.picks_since_sample)) /
+                load.slots + routing_.pressure_weight * load.kv_fraction.value_or(load.context_fraction) :
             (static_cast<double>(load.deferred) + load.processing + e.picks_since_sample) / load.slots +
             load.context_fraction;
         if (!least || score < least_score || (score == least_score && priority(e) > priority(*least)))
@@ -88,7 +97,7 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
     {
         if (!probe)
             ++(all_fresh ? least_load_picks_ : weighted_fallback_picks_);
-        if (chosen->load && chosen->picks_since_sample < 1000000)
+        if (!routing_.pressure && chosen->load && chosen->picks_since_sample < 1000000)
             ++chosen->picks_since_sample;
     }
     auto config = chosen->config;
@@ -100,6 +109,15 @@ std::optional<UpstreamConfig> UpstreamRegistry::Pick(const std::string &model,
         chosen->next_probe += 2;
         if (probe)
             chosen->last_probe = ++recovery_probe_picks_;
+    }
+    else if (routing_.pressure)
+    {
+        config.circuit_epoch = chosen->next_probe;
+        chosen->next_probe += 2;
+        chosen->reservations.emplace(config.circuit_epoch, Entry::Reservation{chosen->epoch, now});
+        ++chosen->picks_since_sample;
+        if (all_fresh)
+            ++(chosen->load->kv_fraction ? kv_picks_ : proxy_picks_);
     }
     return config;
 }
@@ -140,6 +158,8 @@ void UpstreamRegistry::MarkHealthy(const std::string &name, bool ok)
                 e.epoch += 2;
                 ++e.load_epoch;
                 e.load.reset();
+                e.reservations.clear();
+                e.picks_since_sample = 0;
                 e.healthy = ok;
             }
         }
@@ -150,7 +170,15 @@ void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_
     for (auto &e : upstreams_)
         if (e.config.name == name)
         {
-            if (epoch & kProbeBit)
+            auto pick = e.reservations.find(epoch);
+            if (pick != e.reservations.end())
+            {
+                if (!e.load || pick->second.picked >= e.load->sampled_at)
+                    --e.picks_since_sample;
+                epoch = pick->second.epoch;
+                e.reservations.erase(pick);
+            }
+            else if (epoch & kProbeBit)
             {
                 const auto reservation = e.probe_epochs.find(epoch);
                 if (reservation == e.probe_epochs.end())
@@ -169,6 +197,8 @@ void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_
                     e.epoch += 2;
                     ++e.load_epoch;
                     e.load.reset();
+                    e.reservations.clear();
+                    e.picks_since_sample = 0;
                     e.opened = std::chrono::steady_clock::now();
                 }
             }
@@ -180,6 +210,8 @@ void UpstreamRegistry::Report(const std::string &name, bool failed, std::uint64_
                     e.epoch += 2;
                     ++e.load_epoch;
                     e.load.reset();
+                    e.reservations.clear();
+                    e.picks_since_sample = 0;
                     e.circuit = Entry::CLOSED;
                 }
             }
@@ -204,12 +236,21 @@ void UpstreamRegistry::UpdateLoad(const std::string &name, const LlamaLoadSample
         {
             e.load = sample;
             e.picks_since_sample = 0;
+            for (const auto &pick : e.reservations)
+                if (pick.second.picked >= sample.sampled_at)
+                    ++e.picks_since_sample;
         }
 }
 std::string UpstreamRegistry::RoutingMetrics() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return "# TYPE modelgate_routing_least_load_picks_total counter\n"
+    std::size_t live = 0;
+    for (const auto &e : upstreams_)
+        live += e.reservations.size();
+    return "modelgate_routing_live_reservations " + std::to_string(live) +
+           "\nmodelgate_routing_kv_picks_total " + std::to_string(kv_picks_) +
+           "\nmodelgate_routing_proxy_picks_total " + std::to_string(proxy_picks_) +
+           "\n# TYPE modelgate_routing_least_load_picks_total counter\n"
            "modelgate_routing_least_load_picks_total " + std::to_string(least_load_picks_) +
            "\n# TYPE modelgate_routing_weighted_fallback_picks_total counter\n"
            "modelgate_routing_weighted_fallback_picks_total " + std::to_string(weighted_fallback_picks_) +

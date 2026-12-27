@@ -59,6 +59,7 @@ struct Transfer
     bool has_data = false;
     std::chrono::steady_clock::time_point started;
     double first_body = 0;
+    bool saw_content = false;
     ~Transfer()
     {
         if (curl)
@@ -110,6 +111,24 @@ void Usage(Transfer *t, const std::string &text)
     try
     {
         auto j = nlohmann::json::parse(text);
+        // Reuse the existing complete event/body parse, including for usage-free deltas.
+        if (t->request->TraceEnabled() && !t->saw_content && j.contains("choices") && j["choices"].is_array())
+        {
+            const char *key = t->stream ? "delta" : "message";
+            for (const auto &choice : j["choices"])
+            {
+                if (choice.contains(key) && choice[key].contains("content"))
+                {
+                    const auto &value = choice[key]["content"];
+                    if (value.is_string() && !value.get_ref<const std::string &>().empty())
+                    {
+                        t->saw_content = true;
+                        t->request->Trace("first_content", t->request->upstream_attempts, t->started);
+                        break;
+                    }
+                }
+            }
+        }
         if (!j.is_object() || !j.contains("usage") || !j["usage"].is_object())
             return;
         const auto &u = j["usage"];
@@ -316,6 +335,11 @@ bool Setup(Transfer &t, const UpstreamConfig &u, const std::string &suffix, cons
     };
     add("Content-Type: application/json");
     add("Expect:");
+    if (t.request && (t.request->client_claimed || !t.request->task_id.empty()))
+    {
+        add("X-ModelGate-Request-Id: " + t.request->request_id);
+        add("X-ModelGate-Attempt-No: " + std::to_string(t.request->upstream_attempts));
+    }
     if (!u.api_key_env.empty())
     {
         auto k = Env(u.api_key_env);
@@ -328,6 +352,11 @@ bool Setup(Transfer &t, const UpstreamConfig &u, const std::string &suffix, cons
         url.pop_back();
     url += suffix;
     auto *c = t.curl;
+    // Avoid implicit retries on stale reused sockets or multiplexed HTTP/2 streams.
+    if (t.request && t.request->client_claimed &&
+        (curl_easy_setopt(c, CURLOPT_FRESH_CONNECT, 1L) != CURLE_OK ||
+         curl_easy_setopt(c, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1) != CURLE_OK))
+        return false;
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, t.headers);
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
@@ -506,6 +535,19 @@ std::optional<LlamaLoadSample> UpstreamClient::SampleLlamaLoad(const UpstreamCon
             std::istringstream fields(line);
             std::string name;
             fields >> name;
+            // Optional explicit ratio only. Never treat a sequence high-water mark as KV occupancy.
+            if (name == "llamacpp:kv_cache_usage_ratio")
+            {
+                std::string token;
+                double value = 0;
+                std::int64_t stamp = 0;
+                if (sample.kv_fraction || !(fields >> token) || !ParseMetricToken(token, value) ||
+                    !std::isfinite(value) || value < 0 || value > 1 ||
+                    (fields >> token && (!ParseMetricToken(token, stamp) || fields >> token)))
+                    return std::nullopt;
+                sample.kv_fraction = value;
+                continue;
+            }
             if (name != "llamacpp:requests_deferred" && name != "llamacpp:requests_processing")
                 continue;
             auto &count = name == "llamacpp:requests_deferred" ? deferred : processing;

@@ -42,10 +42,11 @@ void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const 
         if (status == 429)
             ++limited_;
     }
+    long long actual = 0;
     if (lease)
     {
         const auto start = std::chrono::steady_clock::now();
-        long long actual = c->usage.is_object() ? c->usage.at("total_tokens").get<long long>() : -1;
+        actual = c->usage.is_object() ? c->usage.at("total_tokens").get<long long>() : -1;
         if (initial_.usage_ledger)
         {
             // One reservation belongs to the request. Safe pre-connect attempts cost zero;
@@ -63,9 +64,13 @@ void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const 
             }
         }
         traffic_.Release(lease, actual);
+        if (c->TraceEnabled())
+            c->Trace("settlement", 0, start);
         quota_release_.Observe(
             std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
     }
+    if (c->dispatched)
+        dispatch_->Settle(*c, c->upstream_attempts ? actual : 0);
     if (c->usage.is_object())
     {
         ++usage_requests_;
@@ -95,6 +100,9 @@ void ModelGateService::Finalize(const std::shared_ptr<RequestContext> &c, const 
                    {"cancel_reason", cancelled ? error : ""},
                    {"usage", c->usage},
                    {"usage_source", c->usage.is_object() ? "upstream" : "unavailable"}};
+    if (c->dispatched)
+        record["dispatch"] = {{"order", c->dispatch_order}, {"estimate", c->estimate},
+                              {"actual", c->upstream_attempts ? actual : 0}, {"weight", c->token_weight}};
     if (!c->metered_attempts.empty())
         record["metered_attempts"] = std::move(c->metered_attempts);
     persistence_.Enqueue(std::move(record));
