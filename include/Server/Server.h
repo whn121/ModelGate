@@ -15,7 +15,7 @@
 class Server 
 {
 public:
-    Server();
+    explicit Server(std::shared_ptr<TaskQueue::Budget> budget = {});
     ~Server();
     bool start();   // 启动服务
     void stop(); // 停止服务

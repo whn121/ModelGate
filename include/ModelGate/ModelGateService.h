@@ -23,6 +23,7 @@ class ModelGateService
     explicit ModelGateService(ModelGateConfig);
     ~ModelGateService();
     void StartHealthChecks();
+    std::shared_ptr<TaskQueue::Budget> WorkBudget() const { return work_budget_; }
     // Set before accepting requests; provider must outlive request processing.
     void SetPoolMetrics(std::function<std::string()> provider)
     {
@@ -33,6 +34,7 @@ class ModelGateService
     void BeginStop()
     {
         stopping_ = true;
+        intent_ready_.notify_all();
         wake_.notify_all();
     }
     void Process(
@@ -58,6 +60,30 @@ class ModelGateService
     std::atomic<unsigned long long> stream_admission_rejected_{0};
     std::atomic<int> batch_admission_inflight_{0};
     std::atomic<unsigned long long> batch_admission_rejected_{0}, batch_shared_rejected_{0};
+    struct PendingIntent
+    {
+        Persistence::Intent row;
+        std::function<void(bool)> resume;
+        RequestContext::Clock::time_point queued;
+    };
+    std::mutex intent_mutex_;
+    std::condition_variable intent_ready_;
+    std::deque<PendingIntent> intents_;
+    static constexpr std::size_t intent_batch_limit = 16;
+    // Only the primary waits for collection. A helper never owns queued rows
+    // until it takes a ready batch under the same mutex.
+    bool pumping_ = false, writing_ = false, helping_ = false;
+    std::atomic<long long> intent_helped_{0};
+    std::atomic<int> intent_active_{0};
+    const std::shared_ptr<TaskQueue::Budget> work_budget_ =
+        initial_.async_intents ? std::make_shared<TaskQueue::Budget>() : nullptr;
+    std::unordered_map<std::string, int> intent_by_agent_;
+    int intent_excess_ = 0, protected_slots_ = 0, intent_peak_ = 0;
+    long long shared_intents_ = 0;
+    void UpdateBudget();
+    std::atomic<long long> intent_batches_{0}, intent_submitted_{0}, intent_unconfirmed_{0};
+    void SubmitIntent(PendingIntent);
+    void PumpIntents(bool helper = false);
     WorkThreadPool stream_pool_;
     std::unique_ptr<DispatchQueue> dispatch_;
     void Admit(const std::shared_ptr<RequestContext> &, const std::shared_ptr<Snapshot> &, nlohmann::json,
@@ -106,11 +132,11 @@ class ModelGateService
     void StartAsyncStream(const std::shared_ptr<RequestContext> &, const std::shared_ptr<Snapshot> &,
                           const std::shared_ptr<Lease> &, std::shared_ptr<AdmissionPermit>,
                           std::shared_ptr<AdmissionPermit>, std::string, Sink, Sink, std::function<void()>,
-                          std::function<void()>);
+                          std::function<void()>, std::optional<UpstreamConfig> = {});
     void Execute(const std::shared_ptr<RequestContext> &, const std::shared_ptr<Snapshot> &,
                  const std::shared_ptr<Lease> &, std::string, Sink, std::function<void()>,
-                 const std::function<void()> &);
-    bool StartAttempt(RequestContext &, const UpstreamConfig &, const Lease &);
+                 const std::function<void()> &, std::optional<UpstreamConfig> = {});
+    bool StartAttempt(RequestContext &, const UpstreamConfig &, const Lease &, bool persisted = false);
     void FinishAttempt(RequestContext &, int status, bool not_sent, bool usage_final);
     void ObserveUpstream(const UpstreamTimings &, std::chrono::steady_clock::time_point start);
     void Finalize(const std::shared_ptr<RequestContext> &, const std::shared_ptr<Lease> &, int,

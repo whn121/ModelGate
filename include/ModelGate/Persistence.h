@@ -31,6 +31,20 @@ class Persistence
     bool MarkClientRefused(const std::string &request_id);
     bool BeginUsageAttempt(RequestContext &, const std::string &upstream, int attempt, long long reserved);
     nlohmann::json UsageSummary(const std::string &upstream, long long from, long long to);
+    struct Intent
+    {
+        RequestContext *ctx;
+        std::string upstream;
+        long long reserved;
+        bool confirmed = false;
+    };
+    void BeginIntents(Intent **rows, std::size_t count);
+    void ObserveIntent(std::chrono::steady_clock::time_point start, bool confirmed)
+    {
+        ledger_latency_.Observe(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        if (!confirmed)
+            ++ledger_failed_;
+    }
     void Enqueue(nlohmann::json);
     void Stop();
     nlohmann::json Stats() const;

@@ -2,6 +2,7 @@
 #include "UpstreamClient.h"
 
 #include <charconv>
+#include <utility>
 
 namespace modelgate
 {
@@ -56,15 +57,18 @@ bool RetryAttempt(RequestContext &ctx, const ModelGateConfig &cfg, std::size_t t
 }
 } // namespace
 
-bool ModelGateService::StartAttempt(RequestContext &ctx, const UpstreamConfig &upstream, const Lease &lease)
+bool ModelGateService::StartAttempt(RequestContext &ctx, const UpstreamConfig &upstream, const Lease &lease,
+                                    bool persisted)
 {
     const int next = ctx.upstream_attempts + 1;
-    if (initial_.usage_ledger && !persistence_.BeginUsageAttempt(ctx, upstream.name, next, lease.budget))
+    if (!persisted && initial_.usage_ledger && !persistence_.BeginUsageAttempt(ctx, upstream.name, next, lease.budget))
         return false;
     ctx.upstream_attempts = next;
     ctx.upstream_id = upstream.name;
     ctx.usage = nullptr;
-    if (!ctx.LeaseAlive() || !ctx.client_alive() || std::chrono::steady_clock::now() >= ctx.deadline)
+    if ((persisted && (stopping_ || ctx.cancelled || ctx.terminal)) || !ctx.LeaseAlive() || !ctx.client_alive() ||
+        std::chrono::steady_clock::now() >= ctx.deadline ||
+        (persisted && RequestContext::Clock::now() >= ctx.start + std::chrono::milliseconds(initial_.queue_timeout_ms)))
     {
         FinishAttempt(ctx, 0, true, false);
         return false;
@@ -185,29 +189,31 @@ struct ModelGateService::AsyncStream : std::enable_shared_from_this<AsyncStream>
         }
         Finish(status, error);
     }
-    void Start() noexcept
+    void Start(std::optional<UpstreamConfig> first = {}) noexcept
     {
         try
         {
-            if (Dead())
+            if (!first && Dead())
                 return Cancel();
             const auto now = std::chrono::steady_clock::now();
-            if (now >= ctx->deadline)
+            if (!first && now >= ctx->deadline)
                 return Fail(504, "UPSTREAM_TIMEOUT");
-            if (tried.empty() &&
+            if (!first && tried.empty() &&
                 now - ctx->start > std::chrono::milliseconds(snapshot->config.queue_timeout_ms))
                 return Fail(503, "QUEUE_TIMEOUT");
-            auto upstream = snapshot->router->Pick(ctx->model, tried);
+            auto upstream = first ? first : snapshot->router->Pick(ctx->model, tried);
             if (!upstream)
                 return Fail(503, "NO_HEALTHY_UPSTREAM");
             tried.push_back(upstream->name);
-            if (!service.StartAttempt(*ctx, *upstream, *lease))
+            if (!service.StartAttempt(*ctx, *upstream, *lease, first.has_value()))
             {
                 snapshot->router->Report(upstream->name, false, upstream->circuit_epoch, true);
                 if (Dead())
                     return Cancel();
                 if (std::chrono::steady_clock::now() >= ctx->deadline)
                     return Fail(504, "UPSTREAM_TIMEOUT");
+                if (first)
+                    return Fail(503, "QUEUE_TIMEOUT");
                 if (ctx->claim_conflict)
                     return Fail(409, "ATTEMPT_CONFLICT");
                 return Fail(503, "USAGE_INTENT_UNAVAILABLE");
@@ -320,17 +326,18 @@ void ModelGateService::StartAsyncStream(const std::shared_ptr<RequestContext> &c
                                         std::shared_ptr<AdmissionPermit> permit,
                                         std::shared_ptr<AdmissionPermit> batch_permit, std::string body,
                                         Sink sink, Sink try_sink, std::function<void()> done,
-                                        std::function<void()> abort_output)
+                                        std::function<void()> abort_output, std::optional<UpstreamConfig> first)
 {
     auto job = std::make_shared<AsyncStream>(*this, ctx, snapshot, lease, std::move(permit),
                                              std::move(batch_permit), std::move(body), std::move(sink),
                                              std::move(try_sink), std::move(done), std::move(abort_output));
-    job->Start();
+    job->Start(std::move(first));
 }
 
 void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const std::shared_ptr<Snapshot> &s,
                                const std::shared_ptr<Lease> &lease, std::string body, Sink sink,
-                               std::function<void()> done, const std::function<void()> &abort_output)
+                               std::function<void()> done, const std::function<void()> &abort_output,
+                               std::optional<UpstreamConfig> first)
 {
     struct Done
     {
@@ -373,7 +380,7 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
     };
     try
     {
-        if (std::chrono::steady_clock::now() - ctx->start >
+        if (!first && std::chrono::steady_clock::now() - ctx->start >
             std::chrono::milliseconds(s->config.queue_timeout_ms))
         {
             fail(503, "QUEUE_TIMEOUT");
@@ -382,28 +389,29 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
         std::vector<std::string> tried;
         for (int attempt = 0; attempt < s->config.retry_attempts; ++attempt)
         {
-            if (stopping_ || ctx->cancelled || !ctx->LeaseAlive() || !ctx->client_alive())
+            if (!first && (stopping_ || ctx->cancelled || !ctx->LeaseAlive() || !ctx->client_alive()))
             {
                 ctx->cancelled = true;
                 fail(499, "REQUEST_CANCELLED");
                 return;
             }
-            if (std::chrono::steady_clock::now() >= ctx->deadline)
+            if (!first && std::chrono::steady_clock::now() >= ctx->deadline)
             {
                 fail(504, "UPSTREAM_TIMEOUT");
                 return;
             }
-            auto u = s->router->Pick(ctx->model, tried);
+            const bool persisted = first.has_value();
+            auto u = first ? std::exchange(first, {}) : s->router->Pick(ctx->model, tried);
             if (!u)
             {
                 fail(503, "NO_HEALTHY_UPSTREAM");
                 return;
             }
             tried.push_back(u->name);
-            if (!StartAttempt(*ctx, *u, *lease))
+            if (!StartAttempt(*ctx, *u, *lease, persisted))
             {
                 s->router->Report(u->name, false, u->circuit_epoch, true);
-                if (ctx->cancelled || !ctx->LeaseAlive() || !ctx->client_alive())
+                if ((persisted && stopping_) || ctx->cancelled || !ctx->LeaseAlive() || !ctx->client_alive())
                 {
                     ctx->cancelled = true;
                     if (abort_output)
@@ -412,6 +420,8 @@ void ModelGateService::Execute(const std::shared_ptr<RequestContext> &ctx, const
                 }
                 else if (std::chrono::steady_clock::now() >= ctx->deadline)
                     fail(504, "UPSTREAM_TIMEOUT");
+                else if (persisted)
+                    fail(503, "QUEUE_TIMEOUT");
                 else if (ctx->claim_conflict)
                     fail(409, "ATTEMPT_CONFLICT");
                 else

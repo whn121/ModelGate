@@ -48,7 +48,7 @@ ACL 示例只包含 Redis 可解析的规则行；Redis 7 的 ACL 文件不接�
 
 ## MySQL
 
-创建数据库和应用用户后，设置 `MIGRATION_USER` 为有迁移权限的用户。新库按序执行，旧卷同时核对 `schema_migrations` 和实际表结构、索引后只补缺失版本；不要把健康检查成功当作已应用 004/005/006 的证明：
+创建数据库和应用用户后，设置 `MIGRATION_USER` 为有迁移权限的用户。新库按序执行，旧卷同时核对 `schema_migrations` 和实际表结构、索引后补缺失版本（006 即使已登记也要重新执行校验）；不要把健康检查成功当作已应用 004/005/006 的证明：
 
 ```bash
 mysql -u "$MIGRATION_USER" -p modelgate < migrations/001_modelgate.sql
@@ -74,6 +74,20 @@ MySQL 客户端目前没有 TLS 参数，远程连接应走受信专网或安全
 ### 客户端幂等
 
 [Idempotency-Key 协议](API.md#普通-post-幂等与状态查询可选)要求 `auth.enabled`、`mysql.enabled` 和 [005](../migrations/005_client_request_claims.sql)、[006](../migrations/006_client_claim_lifecycle.sql)。当前 Compose 清单只挂载到 005；无论新旧卷，先核对并手动补齐 006。先停带键流量、排空并备份；在 MySQL 8/InnoDB 由迁移用户串行执行 006，预留建索引空间和元数据锁窗口。一次原子 ALTER 增加两列及 `(claim_state,retain_until)` 索引，版本登记中断可原样重跑；结构冲突先核查，不强行记版本。005 旧行及旧程序插入行默认为 `legacy`，不反推其是否扣款，不重开、不自动清理。
+
+**006 预检和异常处置**：使用能查看完整元数据的迁移账户，独占维护窗口，停止清理、回放及其他写入和 DDL。即使已有版本 6，也要执行新版 006（不要使用 `--force`）。脚本只接受 005、006 发布的 InnoDB 列与索引布局：按字节保存作用域和摘要，毫秒时间列，完整、有序的 `(agent_id,endpoint,key_hash)` 主键、单列唯一 `request_id`、普通 `retain_until` 和升级后的**非唯一** `claim_expiry(claim_state,retain_until)`。要求原索引名、可见升序 BTREE、无前缀，不接受额外列、索引或检查/外键约束。仅未登记的标准 005 执行 ALTER；完整 006 可补登记。表外依赖、触发器、权限和历史数据仍需人工核查。
+
+跨表关联还要求 `client_request_claims`、`request_audits`、`usage_records`、`usage_attempts` 的 `request_id` 均为 `CHAR(48) NOT NULL` 且字符集和排序规则一致。即使不开用量账本，结案也会关联 `usage_attempts`。查实际列而不是库、表默认值：
+
+```sql
+SELECT table_name, column_type, is_nullable, character_set_name, collation_name
+FROM information_schema.columns WHERE table_schema=DATABASE() AND column_name='request_id'
+AND table_name IN ('client_request_claims','request_audits','usage_records','usage_attempts');
+```
+
+应返回四行。旧版已记 6 也须重新检查。带键请求在认领或轮换前单独复查这些列，缺失、不可见或不一致时记录 `client_claim_request_id_schema_incompatible`，返回 503 `IDEMPOTENCY_UNAVAILABLE`，不申请额度、不派发；不替代完整迁移检查，也不支持与 DDL 并发。无键和任务 v1 不走该检查。出现此警告或原有 `client_claim_completion_unconfirmed` 时停带键流量，保留已登记版本和未决声明；在隔离恢复副本核对原字符、转换可逆性、目标规则下唯一性及各 ID 的审计、账本和上游回执。仅改默认规则不能修复旧列；须单独审批列定义修复，重验 006 和重启重试行为后再开流，不自动转码、删除或重放历史数据。
+
+若出现 `MODEL_GATE_006_INVALID_CLIENT_REQUEST_CLAIMS_SCHEMA`（MySQL 8 的 PREPARE 不支持 SIGNAL，故以未知标识符报错）或其他错误，停止升级且不要开流。脚本不会撤回错误版本或自动修表。保留原库、WAL 和版本行，在隔离恢复副本用 `SHOW CREATE TABLE client_request_claims`、`SHOW INDEX FROM client_request_claims` 对照 005/006，并分别按三列主键和 `request_id` 分组检查 `HAVING COUNT(*) > 1`。如有重复或历史派发不明，逐 ID 对账，不自动合并、删除或重发。维护者确认数据安全后，先在副本按评审方案恢复约束（例如把误设的唯一过期索引改回同名普通索引；已登记 6 的库应恢复至完整 006），重跑新版 006，核对原行、约束、版本和并发同键行为，再单独审批实际修复。可用 `ctest --test-dir <构建目录> -V -R '^integration_reclaim$'` 验证临时库反例和修复路径。
 
 应用对 `client_request_claims` 需 SELECT、INSERT、UPDATE；只有启用清理的实例还需该表 DELETE。另需正常审计写权限和 `request_audits`、`usage_records`、`usage_attempts` 的 SELECT（含未开账本时的结案校验）。不要授予审计或账本 DELETE。无键请求不访问新表。建议启用 `audit.usage_ledger` 和每实例独立 WAL 便于对账，二者都不能替代认领。
 
@@ -111,6 +125,25 @@ docker compose -f deploy/compose.yaml up --build -d
 ```
 
 已有 MySQL 数据卷升级时要手动执行新增迁移；不要随意执行 `down -v`，它会删除数据卷。
+
+### 可选：MySQL 缓冲池 512 MiB
+
+基础清单不指定缓冲池大小。先记录当前值，若已更高，不要照搬降档。确认宿主和容器内存有余量：独立 WAL 测试中，`mysqld` 负载期 RSS 峰值约 919 MiB，比非同期 32 MiB 临时库多约 506 MiB。该测试仅验证 600 条/秒持续 600 秒的结算，不代表网关达到 600 RPS。
+
+沿用同一项目和凭据，显式追加第二个 `-f`；下面只校验配置，不启动服务：
+
+```bash
+docker compose -f deploy/compose.yaml -f deploy/compose.mysql-512m.yaml config --quiet
+```
+
+获准后在维护窗口备份并排空流量，用同一组 `-f` 将 `config --quiet` 换成 `up -d --no-deps mysql` 重建 MySQL 服务。变更前后在目标库核对：
+
+```sql
+SELECT @@GLOBAL.innodb_buffer_pool_size, @@GLOBAL.log_bin,
+       @@GLOBAL.sync_binlog, @@GLOBAL.innodb_flush_log_at_trx_commit;
+```
+
+启用后第一项应为 `536870912`，后三项应保持原值（测试为 `1/1/1`）。撤销时去掉第二个 `-f`，按同样流程重建并核对原值；保留数据卷，不用 `down -v`。
 
 ## 停机
 
@@ -151,6 +184,14 @@ TPM 桶容量=tpm、refill=tpm/60秒；单位固定为每 token=60000 credit，�
 Redis Cluster hash tag 仅保证脚本 key 同 slot；当前不支持 MOVED/ASK、Sentinel 自动发现或 Redis/MySQL TLS。Redis 数据丢失/主从切换可能重置桶或丢租约，不提供强一致计费与远端 fencing。
 
 ## 审计运维
+
+### 可选的异步派发意图
+
+`audit.async_intents` 默认关闭。只在已有 `audit.usage_ledger`、异步流和至少两个 stream 线程、`listen.work_queue > 48` 且未启用 dispatch 队列时使用。不更换现有的公平调度器；二者不能同时打开。仅无键、无 task v1 的在线初次请求走异步意图；批任务、重试、幂等键和版本化任务维持原路径。
+
+* work FIFO 固定上限为配置容量减 48；未占用的 work 槽允许暂借给意图。work 至少保留 min(FIFO 上限, max(12, 3 × work 线程数))，最多借 68。按稳定配置的 agent 数（至少计 2 个、至多 12 个）为每个 agent 留 4 个意图位置，空缺也占预算；超过 12 个 agent 时退回固定 48、不借位。保留的是意图预算，不是 Redis 配额、stream 配额或上游吞吐保证；动态增删租户不会驱逐在途请求。借位时排队和总截止都须剩余大于 6ms + 100ms × ceil(拟活跃意图数 / 16)，仅作拒绝过短预算的估算，不是服务时延保证。超出拒绝 `503 INTENT_QUEUE_FULL`，在申请 Redis 之前。
+* 许可覆盖申请配额、排队、收集、SQL 和确认后等待交接。沿用现有 stream 线程，最多两条意图写，主泵最多收集 6ms，同租户每批至多 16 条，辅助仅取完整同租户队头。先收到持久化成功回执，再逐条复核租约、取消、关停和截止后派发。未知回执不重放；核对 pending 账本及上游，不能将其当作可安全重试。只在数据库确认整个语句因重复键失败时二分隔离。保持原审计、WAL 和数据库耐久设置。
+* `modelgate_async_intent_active/peak` 为当前/峰值在途意图，`borrowed` 是当前占用 work 的槽（含预留），`shared_total` 统计超过 48 时取得的意图数，`shared_peak` 是 work 排队与借位合计峰值。监控拒绝、租约、WAL 积压和首内容/读尽延迟；长写停顿会放大尾延迟，不能按单次容量测量承诺线上吞吐。回滚须先停接、排清并核账，配置关闭后重启。
 
 默认 audit.queue/batch/shutdown_ms、WAL配置及MySQL持久性设置未放宽。普通Writer最多合并5ms并复用至多8个连接所属prepared INSERT；WAL路径仍先fdatasync后写DB、DB提交后checkpoint。多网关必须分别使用独立WAL目录，数据库可共享。
 

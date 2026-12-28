@@ -19,7 +19,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='mg-r2-') as tmp,Processes(tmp) as proc:
             with services(proc) as db:
                 cfg=config(upstream.server_port,redis={'enabled':True,'port':db['redis'],'prefix':'round2','pool_size':4,'lease_ms':1200},mysql=db['mysql_config'],config_sync={'poll_ms':100,'stale_ms':500},audit={'queue':512,'batch':8,'shutdown_ms':1000,'wal':{'enabled':True,'directory':str(Path(tmp)/'wal-a'),'sync_ms':20,'segment_bytes':4096,'max_bytes':1048576}})
-                cfg['listen'].update(work_threads=2,work_queue=2,queue_timeout_ms=100,control_threads=2,control_queue=4,control_timeout_ms=150)
+                cfg['listen'].update(work_threads=2,work_queue=2,queue_timeout_ms=300,control_threads=2,control_queue=4,control_timeout_ms=150)
                 gate,a=proc.gate(cfg,'gate-a')
                 db['sql']("CREATE USER 'round2_b'@'localhost' IDENTIFIED BY ''; GRANT SELECT,INSERT,UPDATE,DELETE ON modelgate.* TO 'round2_b'@'localhost';")
                 second=copy.deepcopy(cfg);second['listen']['port']=port();second['audit']['wal']['directory']=str(Path(tmp)/'wal-b');second['mysql']['user']='round2_b';second['listen']['health_interval_ms']=60000
@@ -46,6 +46,12 @@ def main():
                     active=[pool.submit(call,a,body=chat(test_case='stall')) for _ in range(2)]
                     eventually(lambda:Handler.count>=before+2)
                     start=time.monotonic();queued=[pool.submit(call,a,body=chat()) for _ in range(2)]
+                    def queued_count():
+                        for line in call(a,'/metrics','GET',key=ADMIN)[2].decode().splitlines():
+                            if line.startswith('modelgate_work_queue_size '):
+                                return int(line.split()[1])
+                        return -1
+                    eventually(lambda:queued_count()==2)
                     assert call(a,'/admin/status','GET',key=ADMIN)[0]==200
                     # A fifth data task is rejected, while the first four are active/queued.
                     overflow=call(a,body=chat());assert overflow[0]==503 and (b'WORK_QUEUE_FULL' in overflow[2] or b'QUEUE_TIMEOUT' in overflow[2]),overflow

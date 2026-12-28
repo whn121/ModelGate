@@ -80,7 +80,7 @@ int main(int argc, char* argv[])
         runtime.bind_host = cfg.listen_host;
         runtime.io_threads = std::max(1, cfg.io_threads);
         runtime.work_threads = std::max(1, cfg.work_threads);
-        runtime.work_queue = cfg.work_queue;
+        runtime.work_queue = cfg.work_queue - (cfg.async_intents ? cfg.intent_capacity : 0);
         runtime.control_threads = cfg.control_threads;
         runtime.control_queue = cfg.control_queue;
         runtime.log_path = cfg.log_path;
@@ -89,7 +89,7 @@ int main(int argc, char* argv[])
         modelgate::ModelGateService service(cfg);
         service.StartHealthChecks();
 
-        Server server;
+        Server server(service.WorkBudget());
         std::shared_ptr<Connection::OutputBudget> budget;
         if (cfg.send_global_bytes)
             budget = std::make_shared<Connection::OutputBudget>(cfg.send_global_bytes, cfg.send_tenant_bytes);

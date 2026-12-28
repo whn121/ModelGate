@@ -15,7 +15,157 @@ from integration_tenant_platform import configure, gateway
 from support import BIN, ROOT, Processes, call, chat, eventually, services
 
 
+def check_migration(db):
+    table = 'client_request_claims'
+    base = (ROOT/'migrations/005_client_request_claims.sql').read_text()
+    migration = (ROOT/'migrations/006_client_claim_lifecycle.sql').read_text()
+    marker = 'SELECT * FROM schema_migrations ORDER BY version'
+    snapshot = f'SHOW CREATE TABLE {table}; SELECT * FROM {table} ORDER BY request_id; ' + marker
+    bad_expiry = 'DROP INDEX claim_expiry, ADD UNIQUE INDEX claim_expiry(claim_state,retain_until)'
+    # Each fixture owns a disposable database. A rejection must preserve the
+    # original DDL, data and version timestamps, including a false 006 marker.
+    cases = [
+        (5, 'DROP PRIMARY KEY'),
+        (5, 'DROP PRIMARY KEY, ADD PRIMARY KEY(endpoint,agent_id,key_hash)'),
+        (5, 'DROP PRIMARY KEY, ADD PRIMARY KEY(agent_id(8),endpoint,key_hash)'),
+        (5, 'DROP INDEX request_id, ADD INDEX request_id(request_id)'),
+        (5, 'DROP INDEX request_id, ADD UNIQUE INDEX request_id(request_id(8))'),
+        (5, 'DROP INDEX request_id, ADD UNIQUE INDEX request_id(request_id,agent_id)'),
+        (5, 'ADD UNIQUE INDEX wrong(fingerprint)'),
+        (5, 'MODIFY processing_until DATETIME NOT NULL'),
+        (5, 'MODIFY retain_until DATETIME(3) NOT NULL'),
+        (5, 'MODIFY fingerprint VARBINARY(64) NOT NULL'),
+        (5, 'ENGINE=MyISAM'),
+        (5, 'ADD COLUMN claim_state INT'),
+        (5, ''),  # Stamped 006 with an untouched 005 table.
+        (6, bad_expiry),
+        (6, 'DROP INDEX claim_expiry, ADD INDEX claim_expiry(retain_until,claim_state)'),
+        (6, 'ALTER INDEX claim_expiry INVISIBLE'),
+        (6, 'MODIFY retention_hours SMALLINT NOT NULL DEFAULT 0'),
+        (6, "MODIFY claim_state ENUM('LEGACY','OWNED','RETRYABLE','COMPLETED') NOT NULL DEFAULT 'LEGACY'"),
+        (6, 'DROP PRIMARY KEY'),
+    ]
+    for i, (version, ddl) in enumerate(cases):
+        def sql(query):
+            return db['sql'](f'USE drift_{i}; ' + query)
+
+        db['sql'](f'CREATE DATABASE drift_{i}')
+        for name in ('schema_migrations', 'request_audits', 'usage_records', 'usage_attempts'):
+            sql(f'CREATE TABLE {name} LIKE modelgate.{name}')
+        sql(base)
+        sql(f"INSERT INTO {table} VALUES('a','/v1/chat/completions',SHA2('k',256),REPEAT('a',64),"
+            "REPEAT('b',48),'2026-01-01 00:00:00.123','2026-01-02 00:00:00.123')")
+        if version == 6:
+            sql(migration)
+            sql('DELETE FROM schema_migrations WHERE version=6')
+        if ddl:
+            sql(f'ALTER TABLE {table} ' + ddl)
+        for stamped in ([True] if not ddl else [False, True]):
+            if stamped:
+                sql('INSERT INTO schema_migrations(version) VALUES(6)')
+            before = sql(snapshot)
+            try:
+                sql(migration)
+                raise AssertionError(('accepted inconsistent schema', ddl, stamped))
+            except OSError as error:
+                assert 'MODEL_GATE_006_INVALID_CLIENT_REQUEST_CLAIMS_SCHEMA' in str(error), error
+            assert sql(snapshot) == before, (ddl, stamped)
+            print('006 unchanged:', version, ddl, 'stamped:', stamped, flush=True)
+        if ddl == bad_expiry:
+            # Simulate a reviewed manual correction on the isolated copy only.
+            original = sql(f'SELECT * FROM {table}; ' + marker)
+            sql(f'ALTER TABLE {table} DROP INDEX claim_expiry, ADD INDEX claim_expiry(claim_state,retain_until)')
+            sql(migration)
+            assert sql(f'SELECT * FROM {table}; ' + marker) == original
+
+
+def check_joins(proc, db, up):
+    def sql(query):
+        return db['sql']('USE join_test; ' + query)
+
+    def balance():
+        units = subprocess.check_output(['redis-cli', '--raw', '-p', str(db['redis']), 'HMGET', bucket, 'r', 't'],
+                                        text=True, timeout=3).splitlines()
+        return [int(n)//60000 for n in units]
+
+    def reject_migration():
+        snapshot = ('SHOW CREATE TABLE client_request_claims; SELECT * FROM client_request_claims; '
+                    'SELECT * FROM schema_migrations ORDER BY version')
+        before = sql(snapshot)
+        try:
+            sql(migration)
+            raise AssertionError('accepted mismatched request_id columns')
+        except OSError as error:
+            assert 'MODEL_GATE_006_INVALID_CLIENT_REQUEST_CLAIMS_SCHEMA' in str(error), error
+        assert sql(snapshot) == before
+
+    scripts = sorted((ROOT/'migrations').glob('*.sql'))
+    migration = (ROOT/'migrations/006_client_claim_lifecycle.sql').read_text()
+    db['sql']('CREATE DATABASE join_test CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci')
+    for script in scripts[:4]:
+        sql(script.read_text())
+    sql('ALTER DATABASE join_test COLLATE utf8mb4_unicode_ci')
+    sql((ROOT/'migrations/005_client_request_claims.sql').read_text())
+    sql("INSERT INTO client_request_claims VALUES('a','chat',SHA2('old',256),REPEAT('a',64),"
+        "REPEAT('b',48),UTC_TIMESTAMP(3),NULL)")
+    reject_migration()
+    assert sql('SELECT MAX(version) FROM schema_migrations') == '5'
+    # Operator correction on disposable data only. Neither database nor table
+    # default matches the actual join columns now; this must still upgrade.
+    def change(table, collation):
+        sql(f'ALTER TABLE {table} MODIFY request_id CHAR(48) CHARACTER SET utf8mb4 COLLATE {collation} NOT NULL')
+
+    change('client_request_claims', 'utf8mb4_0900_ai_ci')
+    sql(migration)
+    assert sql('SELECT claim_state FROM client_request_claims') == 'legacy'
+    bucket = 'joins:{quota}:global:bucket'
+    subprocess.check_call(['redis-cli', '-p', str(db['redis']), 'HSET', bucket, 'at', str(int(time.time()*1000)+120000),
+                           'rl', '60', 'tl', '600', 'r', '3600000', 't', '36000000'], stdout=subprocess.DEVNULL)
+    cfg = configure(up, db['redis'], 'joins', isolated=False)
+    cfg['listen'].update(rpm_limit=60, tpm_limit=600)
+    cfg['traffic']['rpm_burst'] = 60
+    cfg.update(mysql=dict(db['mysql_config'], database='join_test'),
+               audit={'usage_ledger': True, 'idempotency_retention_hours': 24})
+    body = chat(test_case='join', modelgate_token_budget=20, max_tokens=5)
+    headers = {'Idempotency-Key': 'synthetic-key'}
+    for i, table in enumerate(('client_request_claims', 'request_audits', 'usage_records', 'usage_attempts')):
+        change(table, 'utf8mb4_unicode_ci')
+        reject_migration()
+        assert sql('SELECT MAX(version) FROM schema_migrations') == '6'
+        name = f'incompatible-{i}'
+        gate, p = gateway(proc, cfg, name)
+        result = call(p, body=body, headers=headers)
+        proc.stop(gate)
+        assert result[0] == 503 and b'IDEMPOTENCY_UNAVAILABLE' in result[2], result
+        log = (proc.directory/(name+'-runtime.log')).read_text()
+        assert 'client_claim_request_id_schema_incompatible' in log and 'synthetic-key' not in log
+        assert sql('SELECT claim_state FROM client_request_claims') == 'legacy'
+        assert sql('SELECT COUNT(*) FROM usage_attempts') == '0'
+        assert not Witness.receipts and balance() == [60, 600]
+        print('blocked before claim:', table, result[0], balance(), flush=True)
+        change(table, 'utf8mb4_0900_ai_ci')
+    sql(migration)
+    gate, p = gateway(proc, cfg, 'compatible')
+    status, response, _ = call(p, body=body, headers=headers)
+    assert status == 200
+    rid = response['X-Request-Id']
+    eventually(lambda: sql(f"SELECT claim_state,retain_until IS NOT NULL FROM client_request_claims "
+                           f"WHERE request_id='{rid}'") == 'completed\t1')
+    proc.stop(gate)
+    gate, p = gateway(proc, cfg, 'restarted')
+    repeated = call(p, body=body, headers=headers)
+    proc.stop(gate)
+    assert repeated[0] == 409 and b'IDEMPOTENCY_COMPLETED' in repeated[2]
+    assert Witness.receipts == [('join', rid, '1', None)] and balance() == [59, 597]
+    assert sql('SELECT request_id,meter_state,total_tokens FROM usage_attempts') == f'{rid}\tconfirmed\t3'
+    print('compatible restart:', status, repeated[0], Witness.receipts, balance(), flush=True)
+    Witness.receipts.clear()
+
+
 def run(proc, db, up):
+    check_migration(db)
+    check_joins(proc, db, up)
+
     def sql(query):
         return db['sql']('USE modelgate; ' + query)
 
@@ -57,17 +207,15 @@ def run(proc, db, up):
         first, p = gateway(proc, cfg, 'first')
     assert post(p)[0] == 503 and not Witness.receipts
     migration = (ROOT/'migrations/006_client_claim_lifecycle.sql').read_text()
-    # Partial upgrades must fail closed instead of stamping version 6.
-    sql(f"ALTER TABLE {table} ADD COLUMN claim_state INT")
-    try:
-        sql(migration)
-        raise AssertionError('accepted inconsistent 006 schema')
-    except OSError as error:
-        assert 'Duplicate column' in str(error), error
-    assert sql('SELECT COUNT(*) FROM schema_migrations WHERE version=6') == '0'
-    sql(f"ALTER TABLE {table} DROP COLUMN claim_state")
+    # Disconnect after the atomic ALTER but before verification and stamping.
+    before_stamp, boundary, _ = migration.partition('-- The ALTER is atomic')
+    assert boundary
+    sql(before_stamp)
+    assert claim('old') == 'legacy' and sql('SELECT COUNT(*) FROM schema_migrations WHERE version=6') == '0'
+    original = sql(f'SHOW CREATE TABLE {table}; SELECT * FROM {table}')
     sql(migration)
     sql(migration)
+    assert sql(f'SHOW CREATE TABLE {table}; SELECT * FROM {table}') == original
     assert claim('old') == 'legacy' and sql('SELECT COUNT(*) FROM schema_migrations WHERE version=6') == '1'
     _, q = gateway(proc, cfg, 'second')
     redis('HSET', bucket, 'at', str(int(time.time()*1000)+120000), 'rl', '60', 'tl', '600', 'r', '0', 't', '36000000')

@@ -421,6 +421,22 @@ Persistence::ClaimState Persistence::ClaimClientRequest(const RequestContext &ct
         return ClaimState::Unavailable;
     try
     {
+        // Old 006 markers do not prove that request_id can be joined. Check
+        // the four actual columns before either acquiring or rotating a key.
+        // Keep this local to keyed requests; do not cache across schema changes.
+        const auto compatible = Execute(claims_,
+            "SELECT COUNT(*)=4 AND COUNT(DISTINCT character_set_name,collation_name)=1 "
+            "FROM information_schema.columns WHERE table_schema=DATABASE() "
+            "AND table_name IN ('client_request_claims','request_audits','usage_records','usage_attempts') "
+            "AND column_name='request_id' AND column_type='char(48)' AND is_nullable='NO' "
+            "AND character_set_name IS NOT NULL AND collation_name IS NOT NULL");
+        if (compatible != Rows{{"1"}})
+        {
+            LOG_WARN("client_claim_request_id_schema_incompatible");
+            return ClaimState::Unavailable;
+        }
+        if (Clock::now() >= limit)
+            return ClaimState::Unavailable;
         // Only a positively acknowledged INSERT or owner rotation + COMMIT grants permission. Neither
         // a timed-out claim nor a stale/missing audit ever authorizes a takeover.
         bool duplicate = false;
@@ -550,6 +566,91 @@ void Persistence::CleanupClaims()
     lock.unlock();
     if (db)
         mysql_close(db);
+}
+
+// First, unkeyed online attempts only. A successful return from the single
+// autocommit INSERT is the dispatch barrier for every included row.
+void Persistence::BeginIntents(Intent **rows, std::size_t count)
+{
+    using Clock = RequestContext::Clock;
+    const auto begin = Clock::now();
+    auto limit = begin + std::chrono::milliseconds(config_.queue_timeout_ms);
+    std::string sql = "INSERT INTO usage_attempts(request_id,attempt_no,agent_id,model,upstream_id,"
+                      "traffic_class,reserved_tokens,started_at) VALUES";
+    std::vector<std::string> args;
+    std::size_t valid = 0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        auto &row = *rows[i];
+        auto &ctx = *row.ctx;
+        const auto end = std::min(ctx.deadline, ctx.start + std::chrono::milliseconds(config_.queue_timeout_ms));
+        if (ctx.cancelled || !ctx.client_alive() || !ctx.LeaseAlive() || Clock::now() >= end)
+            continue;
+        limit = std::min(limit, end);
+        if (valid)
+            sql += ',';
+        sql += "(?,1,?,?,?,'online',?,?)";
+        args.insert(args.end(), {ctx.request_id, ctx.agent_id, ctx.model, row.upstream,
+                                 std::to_string(row.reserved), std::to_string(UnixMillis())});
+        rows[valid++] = &row;
+    }
+    if (!valid)
+        return;
+    LedgerSlot *slot = nullptr;
+    {
+        std::unique_lock<std::mutex> guard(ledger_mutex_);
+        if (!ledger_ready_.wait_until(guard, limit, [&]
+            {
+                for (auto &entry : ledger_slots_)
+                    if (!entry.busy)
+                    {
+                        slot = &entry;
+                        return true;
+                    }
+                return false;
+            }))
+        {
+            ++ledger_timeouts_;
+            return;
+        }
+        slot->busy = true;
+        ++ledger_in_use_;
+    }
+    const auto acquired = Clock::now();
+    ledger_wait_.Observe(std::chrono::duration<double>(acquired - begin).count());
+    bool split = false;
+    if (acquired < limit)
+    {
+        try
+        {
+            bool duplicate = false;
+            Execute(slot->connection, sql, args, &duplicate);
+            // Only a definite duplicate-key rejection of the complete InnoDB
+            // statement permits isolation. Never replay a lost acknowledgement.
+            split = duplicate && valid > 1;
+            if (!duplicate)
+                for (std::size_t i = 0; i < valid; ++i)
+                    rows[i]->confirmed = true;
+        }
+        catch (...)
+        {
+            if (slot->connection)
+                mysql_close(slot->connection);
+            slot->connection = nullptr;
+        }
+        ledger_db_.Observe(std::chrono::duration<double>(Clock::now() - acquired).count());
+    }
+    {
+        std::lock_guard<std::mutex> guard(ledger_mutex_);
+        slot->busy = false;
+        --ledger_in_use_;
+    }
+    ledger_ready_.notify_one();
+    if (split)
+    {
+        BeginIntents(rows, valid / 2);
+        BeginIntents(rows + valid / 2, valid - valid / 2);
+    }
 }
 
 bool Persistence::BeginUsageAttempt(RequestContext &ctx, const std::string &upstream, int attempt,

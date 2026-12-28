@@ -42,10 +42,10 @@ namespace
     }
 }
 
-Server::Server()
+Server::Server(std::shared_ptr<TaskQueue::Budget> budget)
     : iopool_(Config::instance().io_threads),
     controlpool_(Config::instance().control_threads,Config::instance().control_queue, "control"),
-    workpool_(Config::instance().work_threads,Config::instance().work_queue, "work") {}
+    workpool_(Config::instance().work_threads,Config::instance().work_queue, "work", std::move(budget)) {}
 
 Server::~Server()
 {

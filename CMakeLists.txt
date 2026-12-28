@@ -151,6 +151,10 @@ target_link_options(test_wal_commit_crash PRIVATE -Wl,--wrap=rename -Wl,--wrap=m
     -Wl,--wrap=_ZN9modelgate8AuditWal4ReadEm)
 target_compile_options(test_wal_commit_crash PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 
+add_executable(test_intent_receipt src/main.cpp tests/test_intent_receipt.cpp)
+target_link_libraries(test_intent_receipt PRIVATE modelgate_core)
+target_link_options(test_intent_receipt PRIVATE -Wl,--wrap=mysql_stmt_prepare -Wl,--wrap=mysql_stmt_execute)
+
 add_executable(test_claim_commit src/main.cpp tests/test_claim_commit.cpp)
 target_link_libraries(test_claim_commit PRIVATE modelgate_core)
 target_link_options(test_claim_commit PRIVATE -Wl,--wrap=mysql_query -Wl,--wrap=main)
@@ -163,6 +167,10 @@ if(Python3_Interpreter_FOUND)
                 MODELGATE_BIN=$<TARGET_FILE:modelgate>
                 ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/${script})
     endfunction()
+    add_modelgate_integration(integration_async_intents integration_async_intents.py)
+    add_modelgate_integration(integration_shared_intents integration_shared_intents.py)
+    set_tests_properties(integration_shared_intents PROPERTIES TIMEOUT 120 LABELS "mysql;async;ledger")
+    set_tests_properties(integration_async_intents PROPERTIES TIMEOUT 120 LABELS "mysql;async;ledger")
     add_modelgate_integration(integration_round2 integration_round2.py)
     add_modelgate_integration(integration_final integration_final.py)
     add_modelgate_integration(integration_schema integration_schema.py)

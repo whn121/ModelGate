@@ -35,6 +35,9 @@ struct ModelGateConfig
     } dispatch;
     int send_global_bytes = 0, send_tenant_bytes = 0;
     bool usage_ledger = false;
+    bool async_intents = false;
+    // Taken from work_queue, including collecting and in-flight requests.
+    static constexpr int intent_capacity = 48;
     int idempotency_retention_hours = 0; // From confirmed completion; zero retains indefinitely.
     int idempotency_cleanup_batch = 0;   // Per replica per second; zero disables cleanup.
     bool stream_async = false; // Opt-in libcurl multi transport.

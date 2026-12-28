@@ -347,6 +347,19 @@ std::string ModelGateService::MetricsText()
     if (dispatch_)
         o << dispatch_->Metrics();
     o << stream_pool_.metricsText();
+    if (initial_.async_intents)
+    {
+        std::lock_guard<std::mutex> lock(work_budget_->mutex);
+        o << "modelgate_async_intent_peak " << intent_peak_ << '\n'
+          << "modelgate_async_intent_shared_total " << shared_intents_ << '\n'
+          << "modelgate_async_intent_borrowed " << work_budget_->borrowed << '\n'
+          << "modelgate_async_intent_shared_peak " << work_budget_->peak << '\n';
+        o << "modelgate_async_intent_active " << intent_active_ << '\n'
+          << "modelgate_async_intent_batches_total " << intent_batches_ << '\n'
+          << "modelgate_async_intent_helped_total " << intent_helped_ << '\n'
+          << "modelgate_async_intent_submitted_total " << intent_submitted_ << '\n'
+          << "modelgate_async_intent_unconfirmed_total " << intent_unconfirmed_ << '\n';
+    }
     if (batch_pool_)
         o << batch_pool_->metricsText();
     o << "# TYPE modelgate_batch_admission_inflight gauge\nmodelgate_batch_admission_inflight "

@@ -79,6 +79,31 @@ int main()
     assert(histogram.find("test_seconds_count 2\n") != std::string::npos);
     assert(histogram.find("test_seconds_sum 0.003\n") != std::string::npos);
     assert(WorkThreadPool::expired == 2);
+    // Deferred rows have already claimed 68 of the work queue's 80 slots.
+    auto budget = std::make_shared<TaskQueue::Budget>();
+    budget->borrowed = 68;
+    TaskQueue shared(80, budget);
+    const auto now = std::chrono::steady_clock::now();
+    for (int i = 0; i < 12; ++i)
+    {
+        Task item;
+        item.run_ = [] {};
+        if (i % 2)
+            item.deadline = now;
+        assert(shared.tryPush(std::move(item)) == TaskQueue::PushResult::Success);
+    }
+    assert(shared.tryPush(Task{}) == TaskQueue::PushResult::Full);
+    assert(budget->queued == 12 && budget->peak == 80);
+    assert(shared.expired(now).size() == 6 && budget->queued == 6);
+    for (int i = 0; i < 6; ++i)
+        assert(shared.pop().run_);
+    assert(!budget->queued && budget->borrowed == 68);
+    budget->borrowed = 0;
+    for (int i = 0; i < 80; ++i)
+        assert(shared.tryPush(Task{}) == TaskQueue::PushResult::Success);
+    assert(shared.tryPush(Task{}) == TaskQueue::PushResult::Full);
+    shared.stop();
+    assert(shared.tryPush(Task{}) == TaskQueue::PushResult::Stopped);
     TaskQueue queue(1);
     Task occupied;
     occupied.run_ = [] {};

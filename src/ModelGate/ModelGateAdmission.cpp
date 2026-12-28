@@ -53,8 +53,53 @@ class ModelGateService::AdmissionPermit
             }
         }
     }
+    AdmissionPermit(ModelGateService &service, const RequestContext &ctx, const ModelGateConfig &config)
+        : used_(service.intent_active_), service_(&service), agent_(ctx.agent_id)
+    {
+        auto &budget = *service.work_budget_;
+        std::lock_guard<std::mutex> lock(budget.mutex);
+        const auto limit = std::min(ctx.deadline, ctx.start + std::chrono::milliseconds(config.queue_timeout_ms));
+        const auto left = limit - RequestContext::Clock::now();
+        if (left <= RequestContext::Clock::duration::zero())
+            return;
+        const auto next = used_.load() + 1;
+        const auto base = config.intent_capacity;
+        const auto work = config.work_queue - base;
+        const auto floor = std::min(work, std::max(12, 3 * config.work_threads));
+        const auto agents = config.agents.size();
+        const int reserve = agents > 12 ? 0 : 4 * std::max(2, static_cast<int>(agents));
+        auto it = service.intent_by_agent_.find(agent_);
+        const bool excess = it != service.intent_by_agent_.end() && it->second >= 4;
+        const int charge = std::max(next, reserve + service.intent_excess_ + excess);
+        // Only borrow if both deadlines leave room for collection and a conservative
+        // service allowance per batch. No prediction replaces the dispatch checks.
+        const int batches = (next + intent_batch_limit - 1) / intent_batch_limit;
+        if (charge > base && (!reserve || charge - base > std::min(68, work - floor) ||
+                              budget.queued + charge > static_cast<std::size_t>(config.work_queue) ||
+                              left <= std::chrono::milliseconds(6 + 100 * batches)))
+            return;
+        ++service.intent_by_agent_[agent_];
+        service.intent_excess_ += excess;
+        service.protected_slots_ = reserve;
+        service.shared_intents_ += next > base;
+        service.intent_peak_ = std::max(service.intent_peak_, next);
+        ++used_;
+        service.UpdateBudget();
+        held_ = true;
+    }
     ~AdmissionPermit()
     {
+        if (held_ && service_)
+        {
+            std::lock_guard<std::mutex> lock(service_->work_budget_->mutex);
+            auto it = service_->intent_by_agent_.find(agent_);
+            service_->intent_excess_ -= it->second > 4;
+            if (!--it->second)
+                service_->intent_by_agent_.erase(it);
+            --used_;
+            service_->UpdateBudget();
+            return;
+        }
         if (held_)
             used_.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -68,7 +113,18 @@ class ModelGateService::AdmissionPermit
   private:
     std::atomic<int> &used_;
     bool held_ = false;
+    ModelGateService *service_ = nullptr;
+    std::string agent_;
 };
+
+// Called with the shared budget locked. Charge every live permit, including
+// in-flight SQL and durable rows awaiting continuation, plus idle tenant floors.
+void ModelGateService::UpdateBudget()
+{
+    const int charge = std::max(intent_active_.load(), protected_slots_ + intent_excess_);
+    work_budget_->borrowed = std::max(0, charge - initial_.intent_capacity);
+    work_budget_->peak = std::max(work_budget_->peak, work_budget_->queued + work_budget_->borrowed);
+}
 
 void ModelGateService::Process(const HttpRequest &r, Sink sink, std::function<void()> done,
                                std::function<bool()> alive, Sink try_sink, std::function<void()> abort_output,
@@ -547,6 +603,14 @@ void ModelGateService::Admit(const std::shared_ptr<RequestContext> &ctx, const s
             return;
         }
     }
+    std::shared_ptr<AdmissionPermit> intent;
+    if (initial_.async_intents && !ctx->batch && ctx->task_id.empty() && !ctx->client_claimed &&
+        (!ctx->stream || (try_sink && abort_output)))
+    {
+        intent = std::make_shared<AdmissionPermit>(*this, *ctx, s->config);
+        if (!intent->Held())
+            return reject(503, "INTENT_QUEUE_FULL");
+    }
     std::shared_ptr<Lease> lease;
     std::string error;
     const auto acquire_start = std::chrono::steady_clock::now();
@@ -574,6 +638,47 @@ void ModelGateService::Admit(const std::shared_ptr<RequestContext> &ctx, const s
         ++streams_;
         ++stream_active_;
         body["stream_options"]["include_usage"] = true;
+    }
+    if (intent)
+    {
+        auto upstream = s->router->Pick(ctx->model);
+        auto resume = [this, ctx, lease, s, upstream, intent, stream_permit, payload = body.dump(),
+                       sink, try_sink, done, abort_output](bool confirmed) mutable
+        {
+            intent.reset();
+            if (!confirmed)
+            {
+                if (upstream)
+                    s->router->Report(upstream->name, false, upstream->circuit_epoch, true);
+                const auto now = RequestContext::Clock::now();
+                ctx->cancelled = ctx->cancelled || stopping_ || !ctx->LeaseAlive() || !ctx->client_alive();
+                const int status = ctx->cancelled ? 499 : now >= ctx->deadline ? 504 : 503;
+                const char *code = status == 499 ? "REQUEST_CANCELLED" : status == 504 ? "UPSTREAM_TIMEOUT"
+                                   : !upstream ? "NO_HEALTHY_UPSTREAM"
+                                   : now >= ctx->start + std::chrono::milliseconds(initial_.queue_timeout_ms)
+                                       ? "QUEUE_TIMEOUT" : "USAGE_INTENT_UNAVAILABLE";
+                Finalize(ctx, lease, status, code);
+                if (!ctx->cancelled)
+                {
+                    auto out = Error(status, code);
+                    out.headers.emplace_back("X-Request-Id", ctx->request_id);
+                    sink(out.serialize(ctx->keep_alive));
+                }
+                done();
+                return;
+            }
+            if (ctx->stream)
+                StartAsyncStream(ctx, s, lease, std::move(stream_permit), {}, std::move(payload),
+                                 std::move(sink), std::move(try_sink), std::move(done), std::move(abort_output),
+                                 std::move(upstream));
+            else
+                Execute(ctx, s, lease, std::move(payload), std::move(sink), std::move(done), abort_output,
+                        std::move(upstream));
+        };
+        if (!upstream)
+            return resume(false);
+        SubmitIntent({{ctx.get(), upstream->name, lease->budget}, std::move(resume), RequestContext::Clock::now()});
+        return;
     }
     if (ctx->stream || ctx->batch)
     {
@@ -621,5 +726,118 @@ void ModelGateService::Admit(const std::shared_ptr<RequestContext> &ctx, const s
     }
     else
         Execute(ctx, s, lease, body.dump(), std::move(sink), std::move(done), abort_output);
+}
+
+// Only the first producer schedules the primary. No producer waits for a query,
+// and no callback or database call runs under intent_mutex_.
+void ModelGateService::SubmitIntent(PendingIntent item)
+{
+    ++intent_submitted_;
+    {
+        std::unique_lock<std::mutex> lock(intent_mutex_);
+        if (!stopping_)
+        {
+            if (!pumping_)
+            {
+                Task pump;
+                pump.run_ = [this] { PumpIntents(); };
+                pumping_ = stream_pool_.submit(std::move(pump)) == TaskQueue::PushResult::Success;
+            }
+            if (pumping_)
+            {
+                intents_.push_back(std::move(item));
+                // Reuse an existing worker only for a full queue head. A failed
+                // submission leaves every row in place for the primary.
+                if (writing_ && !helping_ && initial_.stream_threads >= 3 &&
+                    intents_.size() >= intent_batch_limit)
+                {
+                    Task helper;
+                    helper.run_ = [this] { PumpIntents(true); };
+                    helping_ = stream_pool_.submit(std::move(helper)) == TaskQueue::PushResult::Success;
+                }
+                intent_ready_.notify_one();
+                return;
+            }
+        }
+    }
+    ++intent_unconfirmed_;
+    item.resume(false);
+}
+
+void ModelGateService::PumpIntents(bool helper)
+{
+    constexpr auto limit = intent_batch_limit;
+    for (;;)
+    {
+        std::array<PendingIntent, limit> batch;
+        std::array<Persistence::Intent *, limit> rows;
+        std::size_t count = 0;
+        {
+            std::unique_lock<std::mutex> lock(intent_mutex_);
+            if (helper)
+            {
+                if (!writing_ || stopping_ || intents_.size() < limit ||
+                    !std::all_of(intents_.begin(), intents_.begin() + limit, [&](const PendingIntent &item)
+                    { return item.row.ctx->agent_id == intents_.front().row.ctx->agent_id; }))
+                {
+                    helping_ = false;
+                    return;
+                }
+                ++intent_helped_;
+            }
+            else
+            {
+                if (intents_.empty())
+                {
+                    pumping_ = false;
+                    return;
+                }
+                const auto &head = intents_.front();
+                const auto until = std::min({head.queued + std::chrono::milliseconds(6), head.row.ctx->deadline,
+                                             head.row.ctx->start + std::chrono::milliseconds(initial_.queue_timeout_ms)});
+                intent_ready_.wait_until(lock, until, [&] { return stopping_ || intents_.size() >= limit; });
+                writing_ = true;
+            }
+            while (!intents_.empty() && count < limit &&
+                   (!count || batch[0].row.ctx->agent_id == intents_.front().row.ctx->agent_id))
+            {
+                batch[count] = std::move(intents_.front());
+                intents_.pop_front();
+                rows[count] = &batch[count].row;
+                ++count;
+            }
+        }
+        ++intent_batches_;
+        if (!stopping_)
+        {
+            try
+            {
+                persistence_.BeginIntents(rows.data(), count);
+            }
+            catch (...)
+            {
+                // Only entries individually marked confirmed may pass the barrier.
+            }
+        }
+        if (!helper)
+        {
+            std::lock_guard<std::mutex> lock(intent_mutex_);
+            writing_ = false;
+        }
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            auto &item = batch[i];
+            if (!item.row.confirmed)
+                ++intent_unconfirmed_;
+            persistence_.ObserveIntent(item.queued, item.row.confirmed);
+            Task continuation;
+            continuation.run_ = [resume = std::move(item.resume), confirmed = item.row.confirmed]() mutable
+            { resume(confirmed); };
+            // SSE submits to curl without blocking. JSON can block; use only existing
+            // stream workers. A full or stopped queue must not lose a durable row.
+            if (item.row.ctx->stream || stream_pool_.submit(std::move(continuation)) != TaskQueue::PushResult::Success)
+                continuation.run_();
+        }
+    }
 }
 } // namespace modelgate

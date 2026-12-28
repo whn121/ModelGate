@@ -2,6 +2,7 @@
 #include "Task.h"
 #include <condition_variable>
 #include <deque>
+#include <memory>
 #include <mutex>
 class TaskQueue
 {
@@ -12,7 +13,15 @@ class TaskQueue
         Stopped,
         Full
     };
-    explicit TaskQueue(std::size_t capacity = 4096) : max_size_(capacity ? capacity : 4096) {}
+    // The work FIFO and a deferred stage may share the same bounded backlog.
+    // Lock order is queue then budget. Deferred admission only locks the budget.
+    struct Budget
+    {
+        std::mutex mutex;
+        std::size_t queued = 0, borrowed = 0, peak = 0;
+    };
+    explicit TaskQueue(std::size_t capacity = 4096, std::shared_ptr<Budget> budget = {})
+        : max_size_(capacity ? capacity : 4096), budget_(std::move(budget)) {}
     void push(Task);
     // Success transfers the task to the queue; rejection leaves ownership with the caller.
     PushResult tryPush(Task &&);
@@ -32,4 +41,5 @@ class TaskQueue
     std::condition_variable cv_;
     bool stopped_ = false;
     const std::size_t max_size_;
+    const std::shared_ptr<Budget> budget_;
 };

@@ -14,7 +14,19 @@ TaskQueue::PushResult TaskQueue::tryPush(Task &&task)
             return PushResult::Stopped;
         if (queue_.size() >= max_size_)
             return PushResult::Full;
+        std::unique_lock<std::mutex> lock;
+        if (budget_)
+        {
+            lock = std::unique_lock<std::mutex>(budget_->mutex);
+            if (queue_.size() + budget_->borrowed >= max_size_)
+                return PushResult::Full;
+        }
         queue_.push_back(std::move(task));
+        if (budget_)
+        {
+            budget_->queued = queue_.size();
+            budget_->peak = std::max(budget_->peak, budget_->queued + budget_->borrowed);
+        }
         if (queue_.size() > peak_)
             peak_ = queue_.size();
     }
@@ -29,6 +41,11 @@ Task TaskQueue::pop()
         return {};
     auto task = std::move(queue_.front());
     queue_.pop_front();
+    if (budget_)
+    {
+        std::lock_guard<std::mutex> lock(budget_->mutex);
+        budget_->queued = queue_.size();
+    }
     return task;
 }
 std::vector<Task> TaskQueue::expired(std::chrono::steady_clock::time_point now)
@@ -40,6 +57,11 @@ std::vector<Task> TaskQueue::expired(std::chrono::steady_clock::time_point now)
         {
             result.push_back(std::move(*it));
             it = queue_.erase(it);
+            if (budget_)
+            {
+                std::lock_guard<std::mutex> lock(budget_->mutex);
+                budget_->queued = queue_.size();
+            }
         }
         else
             ++it;

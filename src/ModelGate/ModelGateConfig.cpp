@@ -161,6 +161,9 @@ bool ValidateConfig(const ModelGateConfig &c, std::string &error)
     if (c.idempotency_retention_hours != 0 &&
         (c.idempotency_retention_hours < 24 || c.idempotency_retention_hours > 8760))
         return bad("INVALID_IDEMPOTENCY_RETENTION");
+    if (c.async_intents && (!c.usage_ledger || !c.stream_async || c.stream_threads < 2 ||
+                            c.work_queue <= c.intent_capacity || c.dispatch.slots))
+        return bad("INVALID_ASYNC_INTENTS");
     if (c.usage_ledger && (!c.mysql.enabled || c.retry_http_errors))
         return bad("USAGE_LEDGER_REQUIRES_MYSQL_AND_SAFE_RETRIES");
     if (c.stream_async && (c.stream_admission_limit == 0 || c.send_high_bytes < 32768))
@@ -491,6 +494,7 @@ bool ParseConfig(const json &r, ModelGateConfig &out, std::string &error)
         c.wal.sync_ms = wal.value("sync_ms", c.wal.sync_ms);
         c.wal.segment_bytes = wal.value("segment_bytes", c.wal.segment_bytes);
         c.wal.max_bytes = wal.value("max_bytes", c.wal.max_bytes);
+        c.async_intents = audit.value("async_intents", false);
         c.usage_ledger = audit.value("usage_ledger", c.usage_ledger);
         c.idempotency_retention_hours = audit.value("idempotency_retention_hours", 0);
         c.idempotency_cleanup_batch = audit.value("idempotency_cleanup_batch", 0);
@@ -657,6 +661,7 @@ json ConfigJson(const ModelGateConfig &c)
                 {"segment_bytes", c.wal.segment_bytes},
                 {"max_bytes", c.wal.max_bytes}}},
               {"usage_ledger", c.usage_ledger},
+              {"async_intents", c.async_intents},
               {"idempotency_retention_hours", c.idempotency_retention_hours},
               {"idempotency_cleanup_batch", c.idempotency_cleanup_batch},
               {"queue", c.audit_queue},

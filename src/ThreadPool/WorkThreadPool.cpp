@@ -4,8 +4,9 @@
 #include <sstream>
 #include <utility>
 
-WorkThreadPool::WorkThreadPool(int num, std::size_t capacity, std::string name)
-    : name_(std::move(name)), num_(num > 0 ? num : 4), queue_(capacity)
+WorkThreadPool::WorkThreadPool(int num, std::size_t capacity, std::string name,
+                               std::shared_ptr<TaskQueue::Budget> budget)
+    : name_(std::move(name)), num_(num > 0 ? num : 4), queue_(capacity, std::move(budget))
 {
     try
     {

@@ -10,7 +10,8 @@
 class WorkThreadPool
 {
   public:
-    WorkThreadPool(int num = 4, std::size_t capacity = 128, std::string name = "unnamed");
+    WorkThreadPool(int num = 4, std::size_t capacity = 128, std::string name = "unnamed",
+                   std::shared_ptr<TaskQueue::Budget> budget = {});
     inline static std::atomic<long long> queued{0}, rejected{0}, active{0}, wait_us{0}, started{0},
         expired{0};
     ~WorkThreadPool();
